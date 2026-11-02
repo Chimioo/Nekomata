@@ -1,0 +1,1 @@
+## 对Agent：nekomata目录下是项目本体，Docs目录下是相关文档，始终维护一个当前项目的架构文档于 ARCHITECTURE.md 并且保持更新 ARCHITECTURE.md 以实时反映项目架构
