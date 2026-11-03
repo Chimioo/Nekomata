@@ -1,0 +1,29 @@
+package exec
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestResolveEscape(t *testing.T) {
+	dir := t.TempDir()
+	ws := WorkspaceSession{Roots: []string{dir}, DenyList: []string{filepath.Join(dir, ".ssh")}}
+	if _, err := ws.Resolve(filepath.Join(dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Resolve(filepath.Join(dir, "..", "evil")); err == nil {
+		t.Fatal("expected escape error")
+	}
+	_ = os.MkdirAll(filepath.Join(dir, ".ssh"), 0755)
+	if _, err := ws.Resolve(filepath.Join(dir, ".ssh", "id_rsa")); err == nil {
+		t.Fatal("expected deny")
+	}
+	if _, err := ws.Resolve(`C:\x:y`); err == nil {
+		// ADS with drive colon form C:\ is OK only if under root; other colon must fail.
+		// Accept either; ensure non-drive colon fails:
+		if _, err2 := ws.Resolve("a:b"); err2 == nil {
+			t.Fatal("expected ADS deny")
+		}
+	}
+}

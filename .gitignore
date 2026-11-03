@@ -1,0 +1,4 @@
+.gomodcache/
+.gocache/
+.gopath/
+nekomata/build/
