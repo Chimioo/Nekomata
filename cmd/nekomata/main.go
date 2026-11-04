@@ -44,7 +44,7 @@ func main() {
 	case "relay":
 		runRelay(os.Args[2:])
 	case "doctor":
-		runDoctor()
+		runDoctor(os.Args[2:])
 	case "export":
 		runExport(os.Args[2:])
 	case "import":
@@ -53,7 +53,7 @@ func main() {
 		fmt.Println("sandbox-exec is internal (re-exec by serve only); refusing direct use")
 		os.Exit(2)
 	case "version":
-		fmt.Println("nekomata 0.3.0 nmp/1.0")
+		fmt.Println("nekomata " + api.BinVersion + " " + api.Protocol)
 	default:
 		fmt.Println("unknown command:", os.Args[1])
 		os.Exit(2)
@@ -432,7 +432,7 @@ func runChat(args []string) {
 	}
 	defer fc.Close()
 	c := &chatClient{conn: fc, pending: map[string]chan json.RawMessage{}}
-	if err := c.call("initialize", map[string]any{"protocol": api.Protocol, "client": map[string]any{"name": "nekomata-cli", "version": "0.3.0"}}, nil); err != nil {
+	if err := c.call("initialize", map[string]any{"protocol": api.Protocol, "client": map[string]any{"name": "nekomata-cli", "version": api.BinVersion}}, nil); err != nil {
 		fmt.Fprintln(os.Stderr, "chat initialize:", err)
 		os.Exit(1)
 	}
@@ -690,12 +690,23 @@ func (h *relayHub) remove(coreID string, conn *transport.WSConn) {
 	}
 }
 
-func runDoctor() {
+func runDoctor(args []string) {
 	fail := false
-	for _, c := range obs.Doctor() {
+	report := func(c obs.DoctorCheck) {
 		fmt.Printf("%s: %s %s\n", c.Name, c.Status, c.Detail)
 		if c.Status == "fail" {
 			fail = true
+		}
+	}
+	for _, c := range obs.Doctor() {
+		report(c)
+	}
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	androidDir := fs.String("android", "", "run Android packaging preflight on DIR (e.g. nekomata/android)")
+	_ = fs.Parse(args)
+	if *androidDir != "" {
+		for _, c := range obs.AndroidDoctor(*androidDir, api.BinVersion) {
+			report(c)
 		}
 	}
 	if fail {

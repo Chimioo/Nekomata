@@ -5,6 +5,10 @@ package api
 
 const Protocol = "nmp/1.0"
 
+// BinVersion is the single source of truth for the Core/CLI binary version
+// (Android preflight aligns the app versionName against it before M5 ship).
+const BinVersion = "0.3.0"
+
 // JSON-RPC envelope.
 type Request struct {
 	JSONRPC string         `json:"jsonrpc"`

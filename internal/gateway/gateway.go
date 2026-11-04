@@ -43,7 +43,7 @@ func New(core api.CoreService) *Server {
 		core: core, sessions: map[string]string{}, subs: map[string]string{},
 		scopes: map[string]Scope{}, presence: map[string]map[string]int64{},
 		approvals: NewApprovals(), local: true, Now: nowMs,
-		Version: "0.3.0", Features: []string{"memory", "relay", "mcpApps"}, Sandbox: "none",
+		Version: api.BinVersion, Features: []string{"memory", "relay", "mcpApps"}, Sandbox: "none",
 		RateLimit: 60, metrics: obs.NewMetrics(),
 	}
 	s.approvals.OnPersist = func(a Approval) { _ = core.CreateApproval(a.ID, a.ThreadID, a.Tool, a.Kind, a.Request) }
