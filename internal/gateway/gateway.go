@@ -35,6 +35,7 @@ type Server struct {
 	conns   sync.Map // connID -> *connState
 	// RateLimit is the per-connection method budget per minute (remote only).
 	RateLimit int
+	metrics *obs.Metrics
 }
 
 func New(core api.CoreService) *Server {
@@ -43,7 +44,7 @@ func New(core api.CoreService) *Server {
 		scopes: map[string]Scope{}, presence: map[string]map[string]int64{},
 		approvals: NewApprovals(), local: true, Now: nowMs,
 		Version: "0.3.0", Features: []string{"memory", "relay", "mcpApps"}, Sandbox: "none",
-		RateLimit: 60,
+		RateLimit: 60, metrics: obs.NewMetrics(),
 	}
 	s.approvals.OnPersist = func(a Approval) { _ = core.CreateApproval(a.ID, a.ThreadID, a.Tool, a.Kind, a.Request) }
 	s.approvals.OnResolve = func(a Approval) { _, _ = core.CASApproval(a.ID, "pending", a.Status, a.Response) }
@@ -91,21 +92,30 @@ func (s *Server) advanced() (api.AdvancedCore, bool) {
 	return ac, ok
 }
 
+// Metrics returns the in-process call/event aggregates (Plan 15 §1;
+// surfaced read-only via system/info).
+func (s *Server) Metrics() map[string]any {
+	return s.metrics.Snapshot()
+}
+
 func (s *Server) Dispatch(ctx context.Context, connID string, req api.Request) (any, *api.RPCError) {
 	start := time.Now()
 	if !authorize(s.connScope(connID), req.Method) {
 		s.audit(map[string]any{"method": req.Method, "conn": connID, "ok": false, "error": "scope", "latency_ms": time.Since(start).Milliseconds()})
+		s.metrics.RecordCall(req.Method, 0, true)
 		return nil, api.NewError(api.CodeScope, "scope denied: "+req.Method, "scope", false)
 	}
 	res, rpcErr := s.dispatchInner(ctx, connID, req)
 	ok := rpcErr == nil
-	rec := map[string]any{"method": req.Method, "conn": connID, "ok": ok, "latency_ms": time.Since(start).Milliseconds()}
+	latMs := time.Since(start).Milliseconds()
+	rec := map[string]any{"method": req.Method, "conn": connID, "ok": ok, "latency_ms": latMs}
 	if req.Method != "provider/setSecret" && len(req.Params) > 0 {
 		if b, err := json.Marshal(req.Params); err == nil {
 			rec["params"] = obs.Redact(string(b))
 		}
 	}
 	s.audit(rec)
+	s.metrics.RecordCall(req.Method, latMs, !ok)
 	return res, rpcErr
 }
 
@@ -713,6 +723,7 @@ func (s *Server) dispatchInner(ctx context.Context, connID string, req api.Reque
 		info := map[string]any{
 			"bin_ver": s.Version, "protocol_ver": api.Protocol, "min_compatible": api.Protocol,
 			"capabilities": map[string]any{"sandbox": s.Sandbox, "features": s.Features},
+			"metrics":      s.Metrics(),
 		}
 		if adv {
 			if trusted, fp, err := ac.TrustStatus("default"); err == nil {

@@ -127,6 +127,7 @@ func (s *Server) sendToConn(connID string, frame []byte, control bool) {
 // PublishEvent broadcasts an event to every connection attached to threadID
 // (or all connections when threadID is empty). Used for approvals/elicitation.
 func (s *Server) PublishEvent(threadID, method string, params map[string]any) {
+	s.metrics.RecordEvent(method)
 	s.mu.Lock()
 	conns := make([]string, 0, len(s.subs))
 	for cid, tid := range s.subs {
