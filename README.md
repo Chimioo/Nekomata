@@ -53,6 +53,7 @@ printf '%s' "$DEEPSEEK_API_KEY" > ~/.nekomata/secrets/deepseek
 | `--ws` | WebSocket（`ws://host:port/nmp`，可配 `--tls --cert --key`） |
 | `--uds PATH` | Unix domain socket（Windows 回退 loopback TCP） |
 | `--stdio` | stdin/stdout（子进程/嵌入） |
+| `--noise xx\|ik [--noise-key FILE]` | TCP 承载上叠加 Noise E2E（ik 需 32 字节静态密钥文件；缺省临时生成并打印公钥；中继出站同策略加密） |
 | `--noise xx\|ik [--noise-key FILE]` | TCP 承载上叠加 Noise E2E（ik 需稳定的 32B 静态密钥文件：raw/base64/hex；缺省则每 boot 生成临时密钥并打印公钥；UI/网关侧对接中） |
 
 Flutter UI：

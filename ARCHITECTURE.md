@@ -41,7 +41,7 @@
   含 TLS 由调用方包裹）、inproc 管道、FaultTransport、Noise 承载（`NoiseConn`，
   仅依赖 stdlib 的 `noise` 原语包做 XX/IK 握手 + base64 成帧）。
 - `internal/relay`: 不透明按 core_id 路由 + 离线短缓冲；`nekomata relay` 提供 WS relay，
-  Core 出站 attach。
+  Core 出站 attach（`--noise` 时整条出站链路经 Noise 加密）。
 - `internal/obs`: `Redact`、JSONL 审计、slog、请求快照 Inspector、doctor（磁盘/DNS/
   时钟/沙箱/可写）。
 - `internal/sandbox`, `internal/exec`: 能力降级矩阵、路径规范化/逃逸拒绝、LocalExecutor
@@ -154,7 +154,7 @@ model = "deepseek-chat"
 
 ## 7. 下一步优先级
 
-1. M6 Noise E2E：Relay 出站 UI 侧接入（原语、承载、网关与 serve TCP 接入已落地）。
+1. M6 Noise E2E：Relay 出站 UI 侧接入（原语、承载、网关与 serve TCP/中继出站加密已落地）。
 2. M5 Android 前台 Service/私有目录/Keystore 代管（manifest 加固与 doctor 预检已落地）。
 3. MCP OAuth token 自动刷新、原生 WebView 沙箱渲染。
 4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。

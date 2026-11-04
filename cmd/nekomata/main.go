@@ -193,6 +193,31 @@ func runServe(args []string) {
 		}
 	}()
 
+	// Noise E2E for direct and relayed bearers (M6). The static identity is
+	// shared by every Noise session of this process lifetime.
+	var noiseRole transport.NoiseRole
+	var noiseStatic *noise.Keypair
+	useNoise := *noiseMode != ""
+	if useNoise {
+		role, err := parseNoiseMode(*noiseMode)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "serve:", err)
+			os.Exit(1)
+		}
+		noiseRole = role
+		static, generated, err := loadNoiseStatic(*noiseKey)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "serve:", err)
+			os.Exit(1)
+		}
+		noiseStatic = static
+		kind := "ephemeral (IK clients must re-fetch on restart)"
+		if !generated {
+			kind = "from --noise-key"
+		}
+		fmt.Fprintf(os.Stderr, "nekomata serve: noise static pubkey=%s (%s)\n", base64.StdEncoding.EncodeToString(noiseStatic.Pub.Bytes()), kind)
+	}
+
 	// Outbound relay attach: Core dials the relay as a WS client and forwards
 	// opaque NMP frames addressed by core_id (Plan 14 §4).
 	if relayURL := b.Cfg.Read().Server.Relay; relayURL != "" {
@@ -207,7 +232,11 @@ func runServe(args []string) {
 					reg, _ := json.Marshal(map[string]any{"type": "register", "core_id": coreID, "role": "core"})
 					if ws.SendFrame(reg) == nil {
 						fmt.Println("nekomata serve: relay attached core_id=" + coreID)
-						_ = gw.ServeConn(ctx, "relay:"+coreID, ws)
+						if useNoise {
+							_ = gw.ServeNoiseConn(ctx, "relay:"+coreID, ws, noiseRole, noiseStatic, nil)
+						} else {
+							_ = gw.ServeConn(ctx, "relay:"+coreID, ws)
+						}
 					}
 				}
 				select {
@@ -270,29 +299,6 @@ func runServe(args []string) {
 		}
 		if tlsCfg != nil {
 			ln = tls.NewListener(ln, tlsCfg)
-		}
-		var noiseRole transport.NoiseRole
-		var noiseStatic *noise.Keypair
-		useNoise := *noiseMode != ""
-		if useNoise {
-			role, err := parseNoiseMode(*noiseMode)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "serve:", err)
-				os.Exit(1)
-			}
-			noiseRole = role
-			static, generated, err := loadNoiseStatic(*noiseKey)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "serve:", err)
-				os.Exit(1)
-			}
-			noiseStatic = static
-			pub := base64.StdEncoding.EncodeToString(noiseStatic.Pub.Bytes())
-			if generated {
-				fmt.Fprintf(os.Stderr, "nekomata serve: ephemeral noise static pubkey=%s (pass --noise-key for a stable identity; IK requires it)\n", pub)
-			} else {
-				fmt.Fprintf(os.Stderr, "nekomata serve: noise static pubkey=%s\n", pub)
-			}
 		}
 		fmt.Printf("nekomata serve: tcp=%s\n", ln.Addr().String())
 		transport.ServeListener(ln, "tcp", func(fc *transport.FrameConn) {
@@ -507,8 +513,10 @@ func runChat(args []string) {
 	fs := flag.NewFlagSet("chat", flag.ExitOnError)
 	endpoint := fs.String("endpoint", "127.0.0.1:7788", "core endpoint host:port")
 	threadID := fs.String("thread", "", "existing thread id")
+	noiseMode := fs.String("noise", "", "wrap the bearer in Noise E2E (xx|ik)")
+	noisePeer := fs.String("noise-peer", "", "responder static pubkey, base64 (IK only)")
 	_ = fs.Parse(args)
-	fc, err := transport.DialTCP(*endpoint)
+	fc, err := dialChatConn(*endpoint, *noiseMode, *noisePeer)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "chat:", err)
 		os.Exit(1)
@@ -569,12 +577,66 @@ func runChat(args []string) {
 }
 
 type chatClient struct {
-	conn            *transport.FrameConn
+	conn            frameConn
 	mu              sync.Mutex
 	next            int
 	pending         map[string]chan json.RawMessage
 	threadID        string
 	pendingApproval string
+}
+
+// frameConn is the minimal bearer the chat loop needs; plain TCP frames and
+// Noise-encrypted bearers both satisfy it.
+type frameConn interface {
+	SendFrame([]byte) error
+	RecvFrame() ([]byte, error)
+	Close() error
+}
+
+// dialChatConn opens the chat bearer, optionally upgrading to Noise E2E.
+// The initiator static is always ephemeral; IK additionally requires the
+// responder's base64 static key.
+func dialChatConn(endpoint, mode, peerKey string) (frameConn, error) {
+	fc, err := transport.DialTCP(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if mode == "" {
+		return fc, nil
+	}
+	var role transport.NoiseRole
+	var peer []byte
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "xx":
+		role = transport.RoleXXInitiator
+	case "ik":
+		role = transport.RoleIKInitiator
+		if peerKey == "" {
+			_ = fc.Close()
+			return nil, fmt.Errorf("chat: --noise ik requires --noise-peer")
+		}
+		peer, err = base64.StdEncoding.DecodeString(strings.TrimSpace(peerKey))
+		if err != nil || len(peer) != 32 {
+			if peer, err = base64.RawStdEncoding.DecodeString(strings.TrimSpace(peerKey)); err != nil || len(peer) != 32 {
+				_ = fc.Close()
+				return nil, fmt.Errorf("chat: --noise-peer must be base64 of 32 bytes")
+			}
+		}
+	default:
+		_ = fc.Close()
+		return nil, fmt.Errorf("chat: --noise must be xx|ik, got %q", mode)
+	}
+	static, err := noise.GenerateKeypair()
+	if err != nil {
+		_ = fc.Close()
+		return nil, err
+	}
+	nc, err := transport.ShakeHands(fc, role, static, peer)
+	if err != nil {
+		_ = fc.Close()
+		return nil, err
+	}
+	return nc, nil
 }
 
 func (c *chatClient) call(method string, params map[string]any, out any) error {
