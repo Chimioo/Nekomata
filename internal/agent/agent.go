@@ -225,7 +225,9 @@ func (r *Runtime) StartTurn(ctx context.Context, threadID, text string, opts Sta
 			break
 		}
 		r.flushSteers(ctx, threadID, &turnID)
-		compacted, _ := r.eng.MaybeCompact(threadID, 0)
+		// Plan 05 §5.1 window priority: ModelCaps > pricing.toml > Config.
+		window := provider.ResolveWindow(caps, r.Pricer, opts.Model, opts.ProviderID, 0)
+		compacted, _ := r.eng.MaybeCompactWithWindow(threadID, 0, window)
 		if compacted && r.Memory != nil {
 			if query := r.lastUserText(ctx, threadID); query != "" {
 				if injected, ids, err := r.Memory.Inject(turnCtx, th.ProjectID, threadID, query); err == nil && injected != "" {

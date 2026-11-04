@@ -64,8 +64,17 @@ func (e *engine) SetCompactOptions(o CompactOptions) {
 // MaybeCompact checks the trigger at a Turn/step boundary (Plan 05 S5.1).
 // usedTokens==0 means estimate from stored items.
 func (e *engine) MaybeCompact(threadID string, usedTokens int) (bool, error) {
+	return e.MaybeCompactWithWindow(threadID, usedTokens, 0)
+}
+
+// MaybeCompactWithWindow applies a per-call window override (tokens) to the
+// trigger check; non-positive windowTokens keeps the configured default.
+func (e *engine) MaybeCompactWithWindow(threadID string, usedTokens int, windowTokens int64) (bool, error) {
 	ctx := context.Background()
 	opts := e.compactOpts.withDefaults()
+	if windowTokens > 0 {
+		opts.WindowTokens = int(windowTokens)
+	}
 	if usedTokens <= 0 {
 		items, err := e.st.ListItems(ctx, threadID, 0, 2000)
 		if err != nil {

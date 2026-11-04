@@ -20,6 +20,11 @@ type Engine interface {
 	SetSkills(skills []SkillEntry)
 	SetCompactOptions(o CompactOptions)
 	MaybeCompact(threadID string, usedTokens int) (bool, error)
+	// MaybeCompactWithWindow is MaybeCompact with a per-call window override
+	// (tokens, Plan 05 §5.1 priority resolved by the caller: ModelCaps >
+	// pricing.toml > Config default). Non-positive windowTokens uses the
+	// configured CompactOptions.WindowTokens.
+	MaybeCompactWithWindow(threadID string, usedTokens int, windowTokens int64) (bool, error)
 	CompactNow(threadID, focus string) (domain.Item, error)
 	Revert(compactionID string) error
 }

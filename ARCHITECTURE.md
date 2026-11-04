@@ -64,10 +64,10 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 02 Domain | 完成 | kind 表/vis/role、payload 校验、Transition、anchor、防伪转义 |
 | 03 Store | 完成 | SQLite WAL+FTS5、seq 事务分配、崩溃恢复、GC、扩展表；memory 后端可离线 |
 | 04 Config | 完成 | 四层合并、校验、Secrets、Trust 降级、热加载、写回、Schema |
-| 05 Context | 完成 | 投影/压缩/注册表/预算；L2 可由 Provider Hub 生成摘要与记忆候选 |
+| 05 Context | 完成 | 投影/压缩/注册表/预算；窗口优先级 ModelCaps>价表>配置；L2 可由 Provider Hub 生成摘要与记忆候选 |
 | 06 Agent | 完成 | 多 step、Hook、审批、steer/interrupt、错误重试、事件、记账 |
 | 07 Tool | 完成 | 内置工具集 + MCP 命名空间 + 沙箱执行；超 12k token 分阶段加载（tool_search/tool_expand） |
-| 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 + 价表计费（pricing.toml→cost_micro/unpriced） |
+| 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 + 价表计费与窗口覆盖（pricing.toml→cost_micro/unpriced/context_window） |
 | 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）；Apps 渲染与 OAuth 流程为接口预留（未接 UI） |
 | 10 Skill | 完成 | 发现/解析/预算/热加载；`skill_used` 由 read 标记并汇入压缩 `skills_used` |
 | 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |

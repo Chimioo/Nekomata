@@ -13,6 +13,10 @@ type Price struct {
 	InputPerMTok     int64
 	OutputPerMTok    int64
 	CacheReadPerMTok int64
+	// ContextWindow optionally overrides the compaction window (tokens) for
+	// Plan 05 §5.1 priority: ModelCaps > pricing.toml > Config default.
+	// Zero means unset.
+	ContextWindow int64
 }
 
 // Pricer maps model names to prices (Plan 08 §5: provider/pricing.toml,
@@ -42,6 +46,7 @@ func (p *Pricer) Set(model string, pr Price) {
 //	input_per_mtok = 140000
 //	output_per_mtok = 280000
 //	cache_read_per_mtok = 14000   # optional, default 0
+//	context_window = 64000        # optional, tokens; Plan 05 §5.1 override
 //
 // Unknown sections/keys are ignored; comments start with '#'. Any malformed
 // line fails the whole load and leaves the previous table untouched.
@@ -58,6 +63,8 @@ func (p *Pricer) LoadTOML(data string) error {
 			pr.OutputPerMTok = v
 		case "cache_read_per_mtok":
 			pr.CacheReadPerMTok = v
+		case "context_window":
+			pr.ContextWindow = v
 		default:
 			return
 		}
@@ -141,6 +148,34 @@ func (p *Pricer) Priced(model, providerID string) bool {
 	}
 	_, ok := p.lookup(model, providerID)
 	return ok
+}
+
+// Window returns the pricing-table context window override (tokens).
+func (p *Pricer) Window(model, providerID string) (int64, bool) {
+	if p == nil {
+		return 0, false
+	}
+	pr, ok := p.lookup(model, providerID)
+	if !ok || pr.ContextWindow <= 0 {
+		return 0, false
+	}
+	return pr.ContextWindow, true
+}
+
+// ResolveWindow implements the Plan 05 §5.1 window priority:
+// ModelCaps.Context > pricing.toml context_window > Config default.
+// Non-positive results fall through; def <= 0 yields the engine default.
+func ResolveWindow(caps ModelCaps, pricer *Pricer, model, providerID string, def int64) int64 {
+	if caps.Context > 0 {
+		return int64(caps.Context)
+	}
+	if w, ok := pricer.Window(model, providerID); ok {
+		return w
+	}
+	if def > 0 {
+		return def
+	}
+	return 128000
 }
 
 // Cost returns floored micro-USD for one usage sample. Unknown models cost 0
