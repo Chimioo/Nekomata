@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_sandbox.dart';
+import 'mentions.dart';
 import 'nmp_client.dart';
 
 void main() {
@@ -378,12 +379,43 @@ class _ChatPageState extends State<ChatPage> {
         return;
     }
     try {
-      await widget.client.request('turn/start', {'thread_id': _threadId, 'message': text});
+      var message = text;
+      if (text.contains('@')) {
+        final expanded = await expandMentions(text, _resolveMention);
+        message = expanded.text;
+        if (expanded.missing.isNotEmpty && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Could not resolve: ${expanded.missing.map((u) => '@$u').join(', ')} (sent without them)',
+              ),
+            ),
+          );
+        }
+      }
+      await widget.client.request('turn/start', {'thread_id': _threadId, 'message': message});
       setState(() => _busy = true);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     }
     _scrollDown();
+  }
+
+  /// Resolves one @-mention against the MCP resource directory (exact URI
+  /// match); null when unknown so the mention stays verbatim.
+  Future<String?> _resolveMention(String uri) async {
+    final list = await widget.client.request('mcp/resource_list', {});
+    final resources = (list['resources'] as List? ?? [])
+        .map((e) => (e as Map).cast<String, dynamic>());
+    for (final r in resources) {
+      if (r['uri']?.toString() == uri) {
+        final server = r['server']?.toString() ?? '';
+        if (server.isEmpty) return null;
+        final res = await widget.client.request('mcp/resource_read', {'server': server, 'uri': uri});
+        return res['text']?.toString();
+      }
+    }
+    return null;
   }
 
   void _showHelp() {

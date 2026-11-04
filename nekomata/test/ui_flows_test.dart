@@ -297,5 +297,48 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Blocked app resource'), findsOneWidget);
     });
+
+    testWidgets('@-mention resolves and injects context', (tester) async {
+      final fake = FakeNmpClient();
+      fake.handlers['mcp/resource_list'] = (_) => {
+            'resources': [
+              {'server': 'docs', 'uri': 'ui://guide', 'name': 'guide'},
+            ],
+          };
+      fake.handlers['mcp/resource_read'] = (p) {
+        expect(p['server'], 'docs');
+        expect(p['uri'], 'ui://guide');
+        return {'text': 'GUIDE BODY'};
+      };
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'summarize @ui://guide');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      expect(starts, hasLength(1));
+      final msg = (starts.single['params'] as Map)['message'] as String;
+      expect(msg, contains('summarize @ui://guide'));
+      expect(msg, contains('[@ui://guide]'));
+      expect(msg, contains('GUIDE BODY'));
+    });
+
+    testWidgets('unresolved mention warns and sends original', (tester) async {
+      final fake = FakeNmpClient();
+      fake.handlers['mcp/resource_list'] = (_) => {'resources': []};
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'a @nope b');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Could not resolve'), findsOneWidget);
+      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      expect(starts, hasLength(1));
+      expect((starts.single['params'] as Map)['message'], 'a @nope b');
+    });
   });
 }
