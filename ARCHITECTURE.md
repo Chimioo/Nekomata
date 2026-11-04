@@ -68,7 +68,7 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 06 Agent | 完成 | 多 step、Hook、审批、steer/interrupt、错误重试、事件、记账 |
 | 07 Tool | 完成 | 内置工具集 + MCP 命名空间 + 沙箱执行；超 12k token 分阶段加载（tool_search/tool_expand） |
 | 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 + 价表计费与窗口覆盖（pricing.toml→cost_micro/unpriced/context_window） |
-| 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）+ Apps 沙箱事件面（`mcp/app` 事件 + `mcp/app_call` 管理通道）+ OAuth 设备码/授权码/手动轮换/自动刷新；UI 渲染为后续增量 |
+| 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）+ Apps 沙箱事件面（`mcp/app` 事件 + `mcp/app_call` 管理通道）+ OAuth 设备码/授权码/轮换/自动刷新/启动恢复；UI 渲染为后续增量 |
 | 10 Skill | 完成 | 发现/解析/预算/热加载；`skill_used` 由 read 标记并汇入压缩 `skills_used` |
 | 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |
 | 12 Memory | 完成 | 三层隔离、写模式、去重、注入、衰减、离线整理（opt-in 批量去重+归档）、NMP 读写 |
@@ -142,7 +142,7 @@ model = "deepseek-chat"
 
 - Noise IK/XX E2E 与 Relay 密钥不可见：Relay 目前转发不透明帧但未加密（M6）。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
-- MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/手动轮换/自动刷新已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换 + 调用前过期懒刷新并接线实时 header，失败保旧 token）；UI 侧沙箱合约已落地（事件 allow-list 校验 + 违规警告卡）；原生 WebView 沙箱渲染与系统浏览器跳转为后续增量。
+- MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/轮换/自动刷新/启动恢复已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换 + 调用前懒刷新 + 启动时重建 headers/过期；token 三元组进 secret store，吊销清库；失败保旧 token）；UI 侧沙箱合约已落地（事件 allow-list 校验 + 违规警告卡）；原生 WebView 沙箱渲染与系统浏览器跳转为后续增量。
 - 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测框架已落地（离线 Fake 基线 + env 驱动 live 接入，缺配置自动 skip）；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
 - Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
   产物不提交仓库。

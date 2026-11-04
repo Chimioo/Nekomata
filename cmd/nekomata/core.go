@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -236,6 +237,10 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		}
 		return mcp.RefreshToken(ctx, nil, cfg, refresh)
 	}
+	// OAuth session rehydration: file/env-provisioned tokens are wired
+	// (headers + expiry tracking) so lazy auto-refresh works from boot
+	// without an interactive flow.
+	rehydrateOAuthTokens(mcpMgr, secrets)
 	for _, t := range mcpMgr.Tools() {
 		wire := t.Wire
 		_ = reg.Register(tool.Tool{
@@ -386,6 +391,31 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// rehydrateOAuthTokens wires file/env-provisioned tokens into the manager:
+// live headers plus expiry tracking for lazy auto-refresh. Unknown or
+// malformed entries are skipped (the interactive flow remains available).
+func rehydrateOAuthTokens(mgr *mcp.Manager, secrets *config.SecretStore) {
+	if mgr == nil || secrets == nil {
+		return
+	}
+	for _, s := range mgr.Servers() {
+		name, _ := s["server"].(string)
+		if name == "" {
+			continue
+		}
+		tok, ok := secrets.Get("mcp:" + name)
+		if !ok || tok == "" {
+			continue
+		}
+		_ = mgr.SetAuthHeader(name, "Bearer "+tok)
+		if expStr, ok := secrets.Get("mcp:" + name + ":expires_at_ms"); ok {
+			if expMs, err := strconv.ParseInt(strings.TrimSpace(expStr), 10, 64); err == nil && expMs > 0 {
+				mgr.NoteTokenExpiry(name, expMs)
+			}
+		}
+	}
 }
 
 func defaultDenyList(home string) []string {

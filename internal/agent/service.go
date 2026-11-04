@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -729,8 +730,8 @@ func (s *Service) MCPOAuthCallback(server, code, _ string) (map[string]any, erro
 	}
 }
 
-// finishOAuth persists the token pair, wires the live header, clears the
-// pending flow and announces readiness.
+// finishOAuth persists the token triple, wires the live header + expiry
+// tracking, clears the pending flow and announces readiness.
 func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
 	if s.Secrets != nil {
 		if s.Secrets.Mem == nil {
@@ -739,6 +740,12 @@ func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
 		s.Secrets.Mem["mcp:"+server] = tok.AccessToken
 		if tok.RefreshToken != "" {
 			s.Secrets.Mem["mcp:"+server+":refresh"] = tok.RefreshToken
+		}
+		nowMs := time.Now().UTC().UnixMilli()
+		if tok.ExpiresInSec > 0 {
+			s.Secrets.Mem["mcp:"+server+":expires_at_ms"] = strconv.FormatInt(nowMs+tok.ExpiresInSec*1000, 10)
+		} else {
+			delete(s.Secrets.Mem, "mcp:"+server+":expires_at_ms")
 		}
 	}
 	scheme := tok.TokenType
@@ -756,6 +763,17 @@ func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
 	out := map[string]any{"server": server, "status": "complete"}
 	s.Broadcast("", "mcp/oauth", out)
 	return out
+}
+
+// dropStoredGrant forgets a dead grant (revoked refresh invalidates the
+// whole chain, RFC 6749 §5.2 invalid_grant is terminal).
+func (s *Service) dropStoredGrant(server string) {
+	if s.Secrets == nil {
+		return
+	}
+	delete(s.Secrets.Mem, "mcp:"+server)
+	delete(s.Secrets.Mem, "mcp:"+server+":refresh")
+	delete(s.Secrets.Mem, "mcp:"+server+":expires_at_ms")
 }
 
 // MCPOAuthRefresh rotates the access token via the stored refresh token
@@ -779,7 +797,7 @@ func (s *Service) MCPOAuthRefresh(server string) (map[string]any, error) {
 	tok, err := mcp.RefreshToken(context.Background(), s.OAuthDoer, cfg, refresh)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid_grant") {
-			delete(s.Secrets.Mem, "mcp:"+server+":refresh")
+			s.dropStoredGrant(server)
 		}
 		return nil, err
 	}

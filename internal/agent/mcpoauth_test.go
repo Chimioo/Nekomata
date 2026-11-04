@@ -134,7 +134,7 @@ func TestMCPOAuthCallbackDevicePoll(t *testing.T) {
 
 func TestMCPOAuthCallbackExchange(t *testing.T) {
 	svc := oauthService(t, scriptOAuthDoer{fn: func(r *http.Request) (*http.Response, error) {
-		return oauthJSON(200, `{"access_token":"tok-x"}`), nil
+		return oauthJSON(200, `{"access_token":"tok-x","expires_in":3600}`), nil
 	}})
 	res, err := svc.MCPOAuthCallback("s", "auth-code-1", "state-1")
 	if err != nil || res["status"] != "complete" {
@@ -142,6 +142,9 @@ func TestMCPOAuthCallbackExchange(t *testing.T) {
 	}
 	if svc.Secrets.Mem["mcp:s"] != "tok-x" {
 		t.Fatal("exchange token must be stored")
+	}
+	if _, ok := svc.MCP.TokenExpiry("s"); !ok {
+		t.Fatal("exchange must track expiry")
 	}
 	if _, err := svc.MCPOAuthCallback("s", "", ""); err == nil {
 		t.Fatal("callback without pending flow must error")
@@ -179,16 +182,20 @@ func TestMCPOAuthRefresh(t *testing.T) {
 	if _, err := svc.MCPOAuthRefresh("s"); err == nil {
 		t.Fatal("missing refresh token must error")
 	}
-	// Revoked refresh token clears the stored copy.
+	// Revoked refresh token clears the stored grant (access + refresh + expiry).
 	svc.Secrets.Mem["mcp:s:refresh"] = "stale"
+	svc.Secrets.Mem["mcp:s"] = "tok-stale"
+	svc.Secrets.Mem["mcp:s:expires_at_ms"] = "123"
 	svc.OAuthDoer = scriptOAuthDoer{fn: func(r *http.Request) (*http.Response, error) {
 		return oauthJSON(400, `{"error":"invalid_grant"}`), nil
 	}}
 	if _, err := svc.MCPOAuthRefresh("s"); err == nil {
 		t.Fatal("revoked refresh token must fail")
 	}
-	if _, ok := svc.Secrets.Mem["mcp:s:refresh"]; ok {
-		t.Fatal("revoked refresh token must be dropped")
+	for _, k := range []string{"mcp:s", "mcp:s:refresh", "mcp:s:expires_at_ms"} {
+		if _, ok := svc.Secrets.Mem[k]; ok {
+			t.Fatalf("revoked grant must drop %s", k)
+		}
 	}
 }
 
