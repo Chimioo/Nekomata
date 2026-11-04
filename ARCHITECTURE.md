@@ -46,7 +46,7 @@
   时钟/沙箱/可写）。
 - `internal/sandbox`, `internal/exec`: 能力降级矩阵、路径规范化/逃逸拒绝、LocalExecutor
   （进程组超时清理）。
-- `cmd/nekomata`: serve/chat/exec/pair/relay/doctor/export/import/version。
+- `cmd/nekomata`: serve/chat/exec/pair/relay/doctor/export/import/version（serve 支持 `--noise xx|ik [--noise-key FILE]` 的 TCP Noise 接入）。
 - `cmd/schemagen`: 生成 `api/schema.json`。
 - `nekomata/`: Flutter UI（NMP TCP/WS 客户端、线程列表、流式聊天、工具卡片、审批弹窗）。
 - `scripts/`: 构建与 Android 打包脚本。
@@ -142,7 +142,7 @@ model = "deepseek-chat"
 
 ## 6. 已知边界 / 后续增量
 
-- Noise IK/XX E2E：握手原语、Noise 承载 `NoiseConn` 与网关 `ServeNoiseConn` 接入已落地（`internal/noise` 纯 stdlib 实现 + base64 成帧 + relay 隧道证明中继只见密文）；UI 侧接入为后续增量。
+- Noise IK/XX E2E：握手原语、Noise 承载 `NoiseConn`、网关 `ServeNoiseConn` 与 serve TCP 接入已落地（`--noise xx|ik [--noise-key FILE]`；`internal/noise` 纯 stdlib 实现 + base64 成帧 + relay 隧道证明中继只见密文）；Relay 出站与 UI 侧接入为后续增量。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
 - MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/轮换/自动刷新/启动恢复已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换 + 调用前懒刷新 + 启动时重建 headers/过期；token 三元组进 secret store，吊销清库；失败保旧 token）；UI 侧沙箱合约已落地（事件 allow-list 校验 + 违规警告卡）；原生 WebView 沙箱渲染与系统浏览器跳转为后续增量。
 - 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测框架已落地（离线 Fake 基线 + env 驱动 live 接入，缺配置自动 skip）；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
@@ -154,7 +154,7 @@ model = "deepseek-chat"
 
 ## 7. 下一步优先级
 
-1. M6 Noise E2E：Relay 出站 UI 侧接入（原语、承载与网关接入已落地）。
+1. M6 Noise E2E：Relay 出站 UI 侧接入（原语、承载、网关与 serve TCP 接入已落地）。
 2. M5 Android 前台 Service/私有目录/Keystore 代管（manifest 加固与 doctor 预检已落地）。
 3. MCP OAuth token 自动刷新、原生 WebView 沙箱渲染。
 4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。

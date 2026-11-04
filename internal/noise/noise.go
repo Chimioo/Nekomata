@@ -62,6 +62,20 @@ func GenerateKeypair() (*Keypair, error) {
 	return &Keypair{Priv: priv, Pub: priv.PublicKey()}, nil
 }
 
+// KeypairFromSecret imports a 32-byte static secret (e.g. --noise-key file
+// contents in any supported encoding, already decoded to raw bytes).
+func KeypairFromSecret(raw []byte) (*Keypair, error) {
+	priv, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return nil, err
+	}
+	pub, ok := priv.Public().(*ecdh.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("noise: bad static key")
+	}
+	return &Keypair{Priv: priv, Pub: pub}, nil
+}
+
 // PublicKey parses a 32-byte X25519 public key.
 func PublicKey(raw []byte) (*ecdh.PublicKey, error) {
 	return ecdh.X25519().NewPublicKey(raw)

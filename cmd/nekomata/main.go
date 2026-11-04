@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"nekomata/internal/ctxeng"
 	"nekomata/internal/domain"
 	"nekomata/internal/gateway"
+	"nekomata/internal/noise"
 	"nekomata/internal/obs"
 	"nekomata/internal/perm"
 	"nekomata/internal/relay"
@@ -120,6 +123,8 @@ func runServe(args []string) {
 	tlsCert := fs.String("cert", "", "TLS certificate for --ws/--tls")
 	tlsKey := fs.String("key", "", "TLS key")
 	useTLS := fs.Bool("tls", false, "enable TLS")
+	noiseMode := fs.String("noise", "", "wrap TCP with Noise E2E (xx|ik)")
+	noiseKey := fs.String("noise-key", "", "32-byte static key file (raw|base64|hex); generated per boot if absent (IK needs a stable file)")
 	project := fs.String("project", ".", "project directory")
 	_ = fs.Parse(args)
 
@@ -266,13 +271,91 @@ func runServe(args []string) {
 		if tlsCfg != nil {
 			ln = tls.NewListener(ln, tlsCfg)
 		}
+		var noiseRole transport.NoiseRole
+		var noiseStatic *noise.Keypair
+		useNoise := *noiseMode != ""
+		if useNoise {
+			role, err := parseNoiseMode(*noiseMode)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "serve:", err)
+				os.Exit(1)
+			}
+			noiseRole = role
+			static, generated, err := loadNoiseStatic(*noiseKey)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "serve:", err)
+				os.Exit(1)
+			}
+			noiseStatic = static
+			pub := base64.StdEncoding.EncodeToString(noiseStatic.Pub.Bytes())
+			if generated {
+				fmt.Fprintf(os.Stderr, "nekomata serve: ephemeral noise static pubkey=%s (pass --noise-key for a stable identity; IK requires it)\n", pub)
+			} else {
+				fmt.Fprintf(os.Stderr, "nekomata serve: noise static pubkey=%s\n", pub)
+			}
+		}
 		fmt.Printf("nekomata serve: tcp=%s\n", ln.Addr().String())
 		transport.ServeListener(ln, "tcp", func(fc *transport.FrameConn) {
-			_ = gw.ServeConn(ctx, string(domain.NewID()), fc)
+			if !useNoise {
+				_ = gw.ServeConn(ctx, string(domain.NewID()), fc)
+				return
+			}
+			_ = gw.ServeNoiseConn(ctx, string(domain.NewID()), fc, noiseRole, noiseStatic, nil)
 		})
 		<-ctx.Done()
 	}
 	_ = b.St.Checkpoint(context.Background())
+}
+
+// parseNoiseMode maps --noise to a responder role (Plan M6: only responder
+// roles are served; initiators dial with the matching role).
+func parseNoiseMode(mode string) (transport.NoiseRole, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "xx":
+		return transport.RoleXXResponder, nil
+	case "ik":
+		return transport.RoleIKResponder, nil
+	default:
+		return transport.RoleXXResponder, fmt.Errorf("serve: --noise must be xx|ik, got %q", mode)
+	}
+}
+
+// loadNoiseStatic reads a 32-byte static key from path. Accepted layouts,
+// in order: exactly 32 raw bytes; 32 raw bytes plus one trailing newline;
+// base64 (padded or raw) or hex text. Empty path generates an ephemeral key
+// and reports generated=true; callers log the pubkey for pinning.
+func loadNoiseStatic(path string) (static *noise.Keypair, generated bool, err error) {
+	if path == "" {
+		k, err := noise.GenerateKeypair()
+		return k, true, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("serve: --noise-key: %w", err)
+	}
+	body := bytes.TrimSuffix(raw, []byte("\n"))
+	body = bytes.TrimSuffix(body, []byte("\r"))
+	var key []byte
+	switch {
+	case len(body) == 32:
+		key = body
+	default:
+		s := strings.TrimSpace(string(body))
+		if decoded, derr := base64.StdEncoding.DecodeString(s); derr == nil && len(decoded) == 32 {
+			key = decoded
+		} else if decoded, derr := base64.RawStdEncoding.DecodeString(s); derr == nil && len(decoded) == 32 {
+			key = decoded
+		} else if decoded, derr := hex.DecodeString(s); derr == nil && len(decoded) == 32 {
+			key = decoded
+		} else {
+			return nil, false, fmt.Errorf("serve: --noise-key: want 32 raw bytes, base64 or hex")
+		}
+	}
+	kp, err := noise.KeypairFromSecret(key)
+	if err != nil {
+		return nil, false, fmt.Errorf("serve: --noise-key: %w", err)
+	}
+	return kp, false, nil
 }
 
 func isLoopback(addr string) bool {
