@@ -147,6 +147,50 @@ func TestMCPOAuthCallbackExchange(t *testing.T) {
 	}
 }
 
+func TestMCPOAuthRefresh(t *testing.T) {
+	svc := oauthService(t, scriptOAuthDoer{fn: func(r *http.Request) (*http.Response, error) {
+		return oauthJSON(200, `{"access_token":"tok-2","refresh_token":"ref-2"}`), nil
+	}})
+	svc.Secrets.Mem["mcp:s:refresh"] = "ref-1"
+	var events int
+	svc.Subscribe("t1", func(_ string, method string, _ map[string]any) {
+		if method == "mcp/oauth" {
+			events++
+		}
+	})
+	res, err := svc.MCPOAuthRefresh("s")
+	if err != nil || res["status"] != "complete" {
+		t.Fatalf("refresh: %+v %v", res, err)
+	}
+	if svc.Secrets.Mem["mcp:s"] != "tok-2" || svc.Secrets.Mem["mcp:s:refresh"] != "ref-2" {
+		t.Fatalf("rotated pair must replace stored pair: %+v", svc.Secrets.Mem)
+	}
+	mgr := svc.MCP
+	srv, _ := mgr.GetServer("s")
+	if srv.Headers["Authorization"] != "Bearer tok-2" || srv.Status != "ready" {
+		t.Fatalf("header+status: %+v %s", srv.Headers, srv.Status)
+	}
+	if events != 1 {
+		t.Fatalf("refresh must emit one mcp/oauth event, got %d", events)
+	}
+	// Missing stored refresh token errors without network use.
+	delete(svc.Secrets.Mem, "mcp:s:refresh")
+	if _, err := svc.MCPOAuthRefresh("s"); err == nil {
+		t.Fatal("missing refresh token must error")
+	}
+	// Revoked refresh token clears the stored copy.
+	svc.Secrets.Mem["mcp:s:refresh"] = "stale"
+	svc.OAuthDoer = scriptOAuthDoer{fn: func(r *http.Request) (*http.Response, error) {
+		return oauthJSON(400, `{"error":"invalid_grant"}`), nil
+	}}
+	if _, err := svc.MCPOAuthRefresh("s"); err == nil {
+		t.Fatal("revoked refresh token must fail")
+	}
+	if _, ok := svc.Secrets.Mem["mcp:s:refresh"]; ok {
+		t.Fatal("revoked refresh token must be dropped")
+	}
+}
+
 func TestMCPOAuthNonOAuthServer(t *testing.T) {
 	rt, _ := makeRuntime(t, &provider.FakeProvider{Text: "done"}, nil)
 	svc := NewService(rt)

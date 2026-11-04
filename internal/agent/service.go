@@ -716,14 +716,17 @@ func (s *Service) MCPOAuthCallback(server, code, _ string) (map[string]any, erro
 	}
 }
 
-// finishOAuth persists the token, wires the live header, clears the pending
-// flow and announces readiness.
+// finishOAuth persists the token pair, wires the live header, clears the
+// pending flow and announces readiness.
 func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
 	if s.Secrets != nil {
 		if s.Secrets.Mem == nil {
 			s.Secrets.Mem = map[string]string{}
 		}
 		s.Secrets.Mem["mcp:"+server] = tok.AccessToken
+		if tok.RefreshToken != "" {
+			s.Secrets.Mem["mcp:"+server+":refresh"] = tok.RefreshToken
+		}
 	}
 	scheme := tok.TokenType
 	if scheme == "" {
@@ -735,6 +738,34 @@ func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
 	out := map[string]any{"server": server, "status": "complete"}
 	s.Broadcast("", "mcp/oauth", out)
 	return out
+}
+
+// MCPOAuthRefresh rotates the access token via the stored refresh token
+// (RFC 6749 §6). A rotated refresh token replaces the stored one; a missing
+// stored token is an explicit error, never a silent re-prompt.
+func (s *Service) MCPOAuthRefresh(server string) (map[string]any, error) {
+	if s.MCP == nil {
+		return nil, errx.InvalidConfig("mcp manager unavailable")
+	}
+	cfg, err := s.oauthConfig(server)
+	if err != nil {
+		return nil, err
+	}
+	if s.Secrets == nil {
+		return nil, errx.InvalidConfig("no stored refresh token for " + server)
+	}
+	refresh, ok := s.Secrets.Mem["mcp:"+server+":refresh"]
+	if !ok || refresh == "" {
+		return nil, errx.InvalidConfig("no stored refresh token for " + server)
+	}
+	tok, err := mcp.RefreshToken(context.Background(), s.OAuthDoer, cfg, refresh)
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid_grant") {
+			delete(s.Secrets.Mem, "mcp:"+server+":refresh")
+		}
+		return nil, err
+	}
+	return s.finishOAuth(server, tok), nil
 }
 
 func (s *Service) oauthConfig(server string) (mcp.OAuthConfig, error) {

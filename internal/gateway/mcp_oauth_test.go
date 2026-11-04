@@ -10,6 +10,7 @@ import (
 
 	"nekomata/api"
 	"nekomata/internal/agent"
+	"nekomata/internal/config"
 	"nekomata/internal/ctxeng"
 	"nekomata/internal/mcp"
 	"nekomata/internal/provider"
@@ -94,9 +95,46 @@ func TestNMPOAuthStartAndCallback(t *testing.T) {
 	}
 }
 
+func TestNMPOAuthRefresh(t *testing.T) {
+	gw := setupOAuthGW(t, oauthDoer{fn: func(r *http.Request) (*http.Response, error) {
+		return oauthResp(200, `{"access_token":"tok-9","refresh_token":"ref-9"}`), nil
+	}})
+	ctx := context.Background()
+	// Seed the stored refresh token the way a completed flow would.
+	svc := gw.core.(*agent.Service)
+	if svc.Secrets == nil {
+		svc.Secrets = &config.SecretStore{Mem: map[string]string{}}
+	}
+	svc.Secrets.Mem["mcp:s:refresh"] = "ref-0"
+	res, rpcErr := gw.Dispatch(ctx, "c1", api.Request{
+		JSONRPC: "2.0", ID: "1", Method: "mcp/oauth_refresh",
+		Params: map[string]any{"server": "s"},
+	})
+	if rpcErr != nil {
+		t.Fatalf("oauth_refresh: %v", rpcErr)
+	}
+	if res.(map[string]any)["status"] != "complete" {
+		t.Fatalf("refresh result: %+v", res)
+	}
+	if svc.Secrets.Mem["mcp:s"] != "tok-9" {
+		t.Fatalf("rotated token must be stored: %+v", svc.Secrets.Mem)
+	}
+	remote := NewRemote(gw.core)
+	remote.SetScope("obs", ScopeObserve)
+	if _, rpcErr := remote.Dispatch(ctx, "obs", api.Request{
+		JSONRPC: "2.0", ID: "2", Method: "mcp/oauth_refresh",
+		Params: map[string]any{"server": "s"},
+	}); rpcErr == nil || rpcErr.Code != api.CodeScope {
+		t.Fatalf("oauth_refresh must be admin-gated: %+v", rpcErr)
+	}
+}
+
 func TestNMPOAuthScopes(t *testing.T) {
 	if got := requiredScope("mcp/oauth_start"); got != ScopeAdmin {
 		t.Fatalf("oauth_start must be admin, got %s", got)
+	}
+	if got := requiredScope("mcp/oauth_refresh"); got != ScopeAdmin {
+		t.Fatalf("oauth_refresh must be admin, got %s", got)
 	}
 	if got := requiredScope("mcp/oauthCallback"); got != ScopeNone {
 		t.Fatalf("oauthCallback must stay none-exempt, got %s", got)

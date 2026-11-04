@@ -163,3 +163,38 @@ func TestExchangeCode(t *testing.T) {
 		t.Fatal("invalid_grant must fail")
 	}
 }
+
+func TestRefreshToken(t *testing.T) {
+	ctx := context.Background()
+	var sawGrant string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		sawGrant = r.Form.Get("grant_type")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"tok-2","refresh_token":"ref-2"}`))
+	}))
+	defer srv.Close()
+	cfg := OAuthConfig{ClientID: "x", TokenURL: srv.URL + "/token"}
+	tok, err := RefreshToken(ctx, nil, cfg, "ref-1")
+	if err != nil || tok.AccessToken != "tok-2" || tok.RefreshToken != "ref-2" {
+		t.Fatalf("refresh: %+v %v", tok, err)
+	}
+	if sawGrant != "refresh_token" {
+		t.Fatalf("grant_type: %q", sawGrant)
+	}
+	if _, err := RefreshToken(ctx, nil, cfg, ""); err == nil {
+		t.Fatal("missing refresh token must fail")
+	}
+	srv2 := idp(t, ``, 200, func() (string, int) { return `{"error":"invalid_grant"}`, 400 })
+	defer srv2.Close()
+	cfg2 := OAuthConfig{ClientID: "x", TokenURL: srv2.URL + "/token"}
+	if _, err := RefreshToken(ctx, nil, cfg2, "stale"); err == nil {
+		t.Fatal("revoked refresh token must fail")
+	}
+	srv3 := idp(t, ``, 200, func() (string, int) { return `not json`, 200 })
+	defer srv3.Close()
+	cfg3 := OAuthConfig{ClientID: "x", TokenURL: srv3.URL + "/token"}
+	if _, err := RefreshToken(ctx, nil, cfg3, "ref-1"); err == nil {
+		t.Fatal("malformed response must fail")
+	}
+}

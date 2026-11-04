@@ -214,18 +214,37 @@ func ExchangeCode(ctx context.Context, doer HTTPDoer, cfg OAuthConfig, code, red
 	if code == "" {
 		return Token{}, fmt.Errorf("oauth: code required")
 	}
-	form := url.Values{
+	return tokenGrant(ctx, doer, cfg.TokenURL, url.Values{
 		"grant_type":   {"authorization_code"},
 		"code":         {code},
 		"client_id":    {cfg.ClientID},
 		"redirect_uri": {redirectURI},
+	})
+}
+
+// RefreshToken rotates an expired access token via the stored refresh token
+// (RFC 6749 §6). A rotated refresh token replaces the old one.
+func RefreshToken(ctx context.Context, doer HTTPDoer, cfg OAuthConfig, refreshToken string) (Token, error) {
+	if err := ValidateOAuthConfig(cfg); err != nil {
+		return Token{}, err
 	}
-	out, status, err := doForm(ctx, doer, cfg.TokenURL, form)
+	if refreshToken == "" {
+		return Token{}, fmt.Errorf("oauth: refresh_token required")
+	}
+	return tokenGrant(ctx, doer, cfg.TokenURL, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refreshToken},
+		"client_id":     {cfg.ClientID},
+	})
+}
+
+func tokenGrant(ctx context.Context, doer HTTPDoer, tokenURL string, form url.Values) (Token, error) {
+	out, status, err := doForm(ctx, doer, tokenURL, form)
 	if err != nil {
 		return Token{}, err
 	}
 	if status >= 400 {
-		return Token{}, fmt.Errorf("oauth: code exchange failed: http %d (%v)", status, out["error"])
+		return Token{}, fmt.Errorf("oauth: token grant failed: http %d (%v)", status, out["error"])
 	}
 	return tokenFrom(out)
 }

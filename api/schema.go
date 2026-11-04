@@ -44,7 +44,7 @@ func Schema() map[string]any {
 		"config/write": "admin", "provider/list": "observe", "provider/models": "observe",
 		"provider/test": "admin", "provider/setSecret": "admin",
 		"mcp/call": "admin", "mcp/restart": "admin", "mcp/oauthCallback": "none",
-		"mcp/app_call": "admin", "mcp/oauth_start": "admin",
+		"mcp/app_call": "admin", "mcp/oauth_start": "admin", "mcp/oauth_refresh": "admin",
 		"mcp/resource_list": "observe", "mcp/resource_read": "observe",
 		"mcp/prompt_list": "observe", "mcp/prompt_get": "observe",
 		"hook/test": "admin", "skill/enable": "admin",

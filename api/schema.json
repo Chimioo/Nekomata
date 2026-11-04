@@ -139,6 +139,12 @@
     "mcp/list": {
       "scope": "observe"
     },
+    "mcp/oauthCallback": {
+      "scope": "none"
+    },
+    "mcp/oauth_refresh": {
+      "scope": "admin"
+    },
     "mcp/oauth_start": {
       "scope": "admin"
     },
