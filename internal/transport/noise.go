@@ -1,12 +1,21 @@
 package transport
 
 import (
-	"crypto/ecdh"
 	"encoding/base64"
 	"fmt"
 
 	"nekomata/internal/noise"
 )
+
+// Peer is the minimal frame bearer a handshake needs. Transport and the
+// gateway's FrameConn both satisfy it structurally, so either side can dial
+// without new adapter types.
+type Peer interface {
+	SendFrame([]byte) error
+	RecvFrame() ([]byte, error)
+	Close() error
+	Kind() string
+}
 
 // NoiseConn tunnels NMP frames through a Noise session (M6 transport).
 // It speaks the Transport interface to both sides: handshake and transport
@@ -15,7 +24,7 @@ import (
 // bearer semantics. Depends only on the leaf noise package, never on
 // gateway/store/agent (see ARCHITECTURE dependency rules).
 type NoiseConn struct {
-	peer Transport
+	peer Peer
 	kind string
 	send *noise.CipherState
 	recv *noise.CipherState
@@ -50,9 +59,10 @@ func (r NoiseRole) name() string {
 }
 
 // ShakeHands runs a full handshake over peer and returns the encrypted
-// transport. IK requires the responder static on the initiator side
-// (QR-preset noise_pub); XX needs none. Mismatched patterns/roles fail.
-func ShakeHands(peer Transport, role NoiseRole, static *noise.Keypair, peerStatic *ecdh.PublicKey) (*NoiseConn, error) {
+// transport. IK requires the responder's raw 32-byte static on the
+// initiator side (QR-preset noise_pub); XX passes nil. Mismatched
+// patterns/roles fail.
+func ShakeHands(peer Peer, role NoiseRole, static *noise.Keypair, peerStatic []byte) (*NoiseConn, error) {
 	kind := "noise+" + role.name() + "+" + peer.Kind()
 	hs, err := buildHandshake(role, static, peerStatic)
 	if err != nil {
@@ -90,16 +100,20 @@ func ShakeHands(peer Transport, role NoiseRole, static *noise.Keypair, peerStati
 	return &NoiseConn{peer: peer, kind: kind, send: send, recv: recv}, nil
 }
 
-func buildHandshake(role NoiseRole, static *noise.Keypair, peerStatic *ecdh.PublicKey) (*noise.HandshakeState, error) {
+func buildHandshake(role NoiseRole, static *noise.Keypair, peerStatic []byte) (*noise.HandshakeState, error) {
 	if static == nil {
 		return nil, fmt.Errorf("noise: local static key required")
 	}
 	switch role {
 	case RoleIKInitiator:
-		if peerStatic == nil {
+		if len(peerStatic) == 0 {
 			return nil, fmt.Errorf("noise: IK initiator needs the responder static")
 		}
-		return noise.NewIKInitiator(static, peerStatic), nil
+		rs, err := noise.PublicKey(peerStatic)
+		if err != nil {
+			return nil, fmt.Errorf("noise: bad responder static: %w", err)
+		}
+		return noise.NewIKInitiator(static, rs), nil
 	case RoleIKResponder:
 		return noise.NewIKResponder(static), nil
 	case RoleXXInitiator:

@@ -38,7 +38,8 @@
   mcp/skill/hook/memory/fs/blob/device/system）、scope 矩阵、审计（脱敏）、限流、
   attach 分页/重放、审批先答先得/过期、连接生命周期、事件投递。
 - `internal/transport`: 行定界 FrameConn（TCP/stdio/UDS）、WebSocket（RFC6455 最小实现，
-  含 TLS 由调用方包裹）、inproc 管道、FaultTransport。
+  含 TLS 由调用方包裹）、inproc 管道、FaultTransport、Noise 承载（`NoiseConn`，
+  仅依赖 stdlib 的 `noise` 原语包做 XX/IK 握手 + base64 成帧）。
 - `internal/relay`: 不透明按 core_id 路由 + 离线短缓冲；`nekomata relay` 提供 WS relay，
   Core 出站 attach。
 - `internal/obs`: `Redact`、JSONL 审计、slog、请求快照 Inspector、doctor（磁盘/DNS/
@@ -54,7 +55,8 @@
 依赖规则：`api` 零 internal 依赖；`domain` 仅依赖 idgen；`store/config` 仅依赖
 domain+标准库/声明依赖；`ctxeng` 依赖 domain/store/config 接口；`agent` 依赖
 domain/ctxeng/provider/tool/perm/hook/store/mcp/skill/memory 接口；`gateway` 仅依赖
-api（+obs 脱敏）；`transport` 仅依赖 api。
+api（+obs 脱敏）与 transport 承载类型（Noise 接入所需，不含业务状态）；
+`transport` 仅依赖 api 与 stdlib `noise` 原语；`internal/noise` 零 internal 依赖。
 
 ## 2. 模块实现状态
 
@@ -73,7 +75,7 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |
 | 12 Memory | 完成 | 三层隔离、写模式、去重、注入、衰减、离线整理（opt-in 批量去重+归档）、NMP 读写 |
 | 13 Perm/Sandbox/Exec | 完成（P1） | 决策面一致；平台沙箱执行面按能力降级（Windows/Android 为路径+审批） |
-| 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、relay 转发；远程 Executor(P3) 未做 |
+| 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、Noise 承载 `ServeNoiseConn`（XX/IK）、relay 转发；远程 Executor(P3) 未做 |
 | 15 Obs/Security | 完成（P1） | Redact/audit/doctor/inspector + 内建指标（调用计数/延迟直方图/事件吞吐，随 system/info 只读） |
 | 16 CLI/Mobile | CLI 完成；Flutter 交互完成；移动打包脚本 + 预检完成 | Android 交叉编译产物由脚本生成（`doctor --android` 校验 manifest 加固/jniLibs ABI/包名/版本对齐）；Flutter 含线程列表/流式聊天/工具卡片/审批弹窗/elicit 对话框/斜杠命令（/help /interrupt /doctor /compact）/doctor 自检/OAuth 设备码对话框（浏览器跳转+复制兜底）/MCP App 沙箱合约卡/@-引用注入（含 @server/name 与 @server/ 目录）；前台 Service 壳为 M5 增量 |
 | 17 Testing | 核心套件+一致性/混沌/评测基线完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）+ 有损链路 attach 零丢零重混沌测试 + 评测基线（离线 Fake 全绿；live 经 env 接入真实 Provider，缺配置自动 skip）；性能基准已建（阈值未冻结，不卡 CI） |
@@ -140,7 +142,7 @@ model = "deepseek-chat"
 
 ## 6. 已知边界 / 后续增量
 
-- Noise IK/XX E2E：握手与传输原语 + Noise 承载接线已落地（`internal/noise` 纯 stdlib 实现 + `transport.NoiseConn` base64 成帧兼容既有行定界承载 + relay 隧道证明中继只见密文）；网关 ServeConn 接入与 UI 侧接入为后续增量。
+- Noise IK/XX E2E：握手原语、Noise 承载 `NoiseConn` 与网关 `ServeNoiseConn` 接入已落地（`internal/noise` 纯 stdlib 实现 + base64 成帧 + relay 隧道证明中继只见密文）；UI 侧接入为后续增量。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
 - MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/轮换/自动刷新/启动恢复已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换 + 调用前懒刷新 + 启动时重建 headers/过期；token 三元组进 secret store，吊销清库；失败保旧 token）；UI 侧沙箱合约已落地（事件 allow-list 校验 + 违规警告卡）；原生 WebView 沙箱渲染与系统浏览器跳转为后续增量。
 - 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测框架已落地（离线 Fake 基线 + env 驱动 live 接入，缺配置自动 skip）；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
@@ -152,7 +154,7 @@ model = "deepseek-chat"
 
 ## 7. 下一步优先级
 
-1. M6 Noise E2E：网关 ServeConn 接入 + Relay 出站 UI 侧接入（原语与承载已落地）。
+1. M6 Noise E2E：Relay 出站 UI 侧接入（原语、承载与网关接入已落地）。
 2. M5 Android 前台 Service/私有目录/Keystore 代管（manifest 加固与 doctor 预检已落地）。
 3. MCP OAuth token 自动刷新、原生 WebView 沙箱渲染。
 4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。

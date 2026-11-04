@@ -2,7 +2,6 @@ package transport
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"fmt"
 	"sync"
 	"testing"
@@ -48,7 +47,7 @@ func (c *pipeConn) RecvFrame() ([]byte, error) {
 func (c *pipeConn) Close() error { select { case <-c.closed: default: close(c.closed) }; return nil }
 func (c *pipeConn) Kind() string { return "pipe" }
 
-func shake(t *testing.T, a, b Transport, ra, rb NoiseRole, aStatic, bStatic *noise.Keypair, aPeer *ecdh.PublicKey) (*NoiseConn, *NoiseConn) {
+func shake(t *testing.T, a, b Transport, ra, rb NoiseRole, aStatic, bStatic *noise.Keypair, aPeer []byte) (*NoiseConn, *NoiseConn) {
 	t.Helper()
 	var ca, cb *NoiseConn
 	var ea, eb error
@@ -94,7 +93,7 @@ func TestNoiseIKRoundTrip(t *testing.T) {
 	ka, _ := noise.GenerateKeypair()
 	kb, _ := noise.GenerateKeypair()
 	// QR-style: initiator pre-shares the responder static.
-	ca, cb := shake(t, a, b, RoleIKInitiator, RoleIKResponder, ka, kb, kb.Pub)
+	ca, cb := shake(t, a, b, RoleIKInitiator, RoleIKResponder, ka, kb, kb.Pub.Bytes())
 	if ca.Kind() != "noise+ik+pipe" || cb.Kind() != "noise+ik+pipe" {
 		t.Fatalf("kinds: %s %s", ca.Kind(), cb.Kind())
 	}
@@ -114,7 +113,7 @@ func TestNoiseIKWrongPeerFails(t *testing.T) {
 	kb, _ := noise.GenerateKeypair()
 	wrong, _ := noise.GenerateKeypair()
 	done := make(chan error, 2)
-	go func() { _, err := ShakeHands(a, RoleIKInitiator, ka, wrong.Pub); done <- err }()
+	go func() { _, err := ShakeHands(a, RoleIKInitiator, ka, wrong.Pub.Bytes()); done <- err }()
 	go func() { _, err := ShakeHands(b, RoleIKResponder, kb, nil); done <- err }()
 	// The initiator must fail (transcript binds the pre-shared static);
 	// drain the responder so no goroutine leaks.
