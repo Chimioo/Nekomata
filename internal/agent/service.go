@@ -883,11 +883,16 @@ func (s *Service) Usage(threadID string, limit int) ([]map[string]any, error) {
 	}
 	out := make([]map[string]any, 0, len(list))
 	for _, u := range list {
+		unpriced := true
+		if s.R != nil {
+			unpriced = !s.R.Pricer.Priced(u.Model, u.Provider)
+		}
 		out = append(out, map[string]any{
 			"id": u.ID, "thread_id": u.ThreadID, "turn_id": u.TurnID, "provider": u.Provider,
 			"model": u.Model, "in_tok": u.InTok, "out_tok": u.OutTok,
 			"cache_read": u.CacheRead, "cache_write": u.CacheWrite, "reasoning_tok": u.ReasoningTok,
-			"cost_micro": u.CostMicro, "latency_ms": u.LatencyMs, "created_at": u.CreatedAt,
+			"cost_micro": u.CostMicro, "unpriced": unpriced,
+			"latency_ms": u.LatencyMs, "created_at": u.CreatedAt,
 		})
 	}
 	return out, nil

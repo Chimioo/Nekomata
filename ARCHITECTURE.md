@@ -67,7 +67,7 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 05 Context | 完成 | 投影/压缩/注册表/预算；L2 可由 Provider Hub 生成摘要与记忆候选 |
 | 06 Agent | 完成 | 多 step、Hook、审批、steer/interrupt、错误重试、事件、记账 |
 | 07 Tool | 完成 | 内置工具集 + MCP 命名空间 + 沙箱执行；超 12k token 分阶段加载（tool_search/tool_expand） |
-| 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 |
+| 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 + 价表计费（pricing.toml→cost_micro/unpriced） |
 | 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）；Apps 渲染与 OAuth 流程为接口预留（未接 UI） |
 | 10 Skill | 完成 | 发现/解析/预算/热加载；`skill_used` 由 read 标记并汇入压缩 `skills_used` |
 | 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |
@@ -143,7 +143,7 @@ model = "deepseek-chat"
 - Noise IK/XX E2E 与 Relay 密钥不可见：Relay 目前转发不透明帧但未加密（M6）。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
 - MCP Apps（ui:// 沙箱 WebView）与 OAuth device-code 流程仅保留接口与事件位；资源/提示词的传输、目录、Agent 回路消费与 NMP 方法面（`mcp/resource_list|read`、`mcp/prompt_list|get`，observe 域）已落地，UI 侧 @/斜杠交互为后续增量。
-- 请求成本价表（pricing.toml）、OTel/Prometheus、混沌/nightly 评测未进 CI；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），性能基线已建（见下 §7.5）。
+- 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus、混沌/nightly 评测未进 CI；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），性能基线已建（见下 §7.5）。
 - Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
   产物不提交仓库。
 - skill_used 自动标记与 tool_budget 分阶段加载（tool_search/tool_expand）已落地；离线记忆整理仍为 P2。

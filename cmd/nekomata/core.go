@@ -128,6 +128,20 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		hub.Add("fake", &provider.FakeProvider{Text: "fake provider: configure providers in ~/.nekomata/config.toml"}, []string{"fake-1"})
 	}
 
+	// Pricing (Plan 08 §5): $NEKOMATA_HOME/pricing.toml is optional; a
+	// missing file leaves every model unpriced (cost 0), a malformed file
+	// fails startup like any other config error.
+	pricer := provider.NewPricer()
+	if raw, err := os.ReadFile(filepath.Join(home, "pricing.toml")); err == nil {
+		if err := pricer.LoadTOML(string(raw)); err != nil {
+			st.Close()
+			return nil, fmt.Errorf("pricing.toml: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		st.Close()
+		return nil, fmt.Errorf("pricing.toml: %w", err)
+	}
+
 	// Memory
 	mem := memory.NewStoreService(st)
 	mem.Enabled = cfg.Memory.Enabled
@@ -312,6 +326,7 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 	eng.SetCompactOptions(cOpts)
 
 	rt := agent.New(st, eng, hub, reg)
+	rt.Pricer = pricer
 	capability := sandbox.Probe()
 	sandboxState, _ := sandbox.Downgrade(cfg.Sandbox.Mode, capability)
 	effectivePerm, _ := sandbox.EffectivePerm(cfg.Permissions.Mode, capability)

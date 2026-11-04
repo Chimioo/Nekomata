@@ -48,6 +48,9 @@ type Runtime struct {
 	Hooks     *hook.Engine
 	Approver  ApprovalBroker
 	Memory    MemoryProvider
+	// Pricer converts usage to micro-USD (Plan 08 §5). Nil prices nothing
+	// (all usage unpriced, cost 0).
+	Pricer *provider.Pricer
 
 	// EventSink receives NMP notifications (item/delta, turn/*, notification/*).
 	EventSink func(threadID, method string, params map[string]any)
@@ -206,6 +209,7 @@ func (r *Runtime) StartTurn(ctx context.Context, threadID, text string, opts Sta
 
 	totalTokens := 0
 	var allUsage provider.Usage
+	var allCostMicro int64
 	steps := 0
 	warnedToolBudget := false
 	expanded := map[string]bool{}
@@ -310,11 +314,13 @@ func (r *Runtime) StartTurn(ctx context.Context, threadID, text string, opts Sta
 			allUsage.CacheRead += res.usage.CacheRead
 			allUsage.CacheWrite += res.usage.CacheWrite
 			allUsage.ReasoningTok += res.usage.ReasoningTok
+			costMicro, _ := r.Pricer.Cost(opts.Model, opts.ProviderID, *res.usage)
+			allCostMicro += costMicro
 			_ = r.st.AddUsage(ctx, store.UsageRow{
 				ThreadID: threadID, TurnID: &turnID, Provider: opts.ProviderID, Model: opts.Model,
 				InTok: res.usage.InTok, OutTok: res.usage.OutTok, CacheRead: res.usage.CacheRead,
 				CacheWrite: res.usage.CacheWrite, ReasoningTok: res.usage.ReasoningTok,
-				LatencyMs: res.latencyMs, CostMicro: 0,
+				LatencyMs: res.latencyMs, CostMicro: costMicro,
 			})
 			totalTokens += int(res.usage.InTok + res.usage.OutTok)
 		} else {
@@ -359,7 +365,7 @@ func (r *Runtime) StartTurn(ctx context.Context, threadID, text string, opts Sta
 				"in": allUsage.InTok, "out": allUsage.OutTok,
 				"cacheRead": allUsage.CacheRead, "reasoning": allUsage.ReasoningTok,
 			},
-			"costMicro": 0, "latencyMs": time.Now().UTC().UnixMilli() - turnStart, "steps": steps,
+			"costMicro": allCostMicro, "latencyMs": time.Now().UTC().UnixMilli() - turnStart, "steps": steps,
 		},
 		CreatedAt: time.Now().UTC().UnixMilli(),
 	}
