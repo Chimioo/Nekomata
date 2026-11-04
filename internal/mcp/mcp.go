@@ -118,7 +118,21 @@ type Manager struct {
 	clients    map[string]Client
 	generation int64 // bumped when any directory changes (new-Turn snapshot)
 	pending    map[string]*OAuthPending
+	// RefreshFunc performs an off-band token refresh (installed by core:
+	// secrets + HTTP live outside Manager's dependency boundary). Nil
+	// disables auto-refresh; failures keep the old token so the server's
+	// own 401 surfaces the problem.
+	RefreshFunc func(ctx context.Context, server string, cfg OAuthConfig) (Token, error)
+	tokenExpiry map[string]int64 // server -> access-token expiry unix ms (absent = unknown)
+	refreshCool map[string]int64 // server -> last refresh attempt unix ms
 }
+
+// refreshSkewMs refreshes ahead of expiry; refreshCooldownMs bounds herd
+// retries to one attempt per server per minute.
+const (
+	refreshSkewMs     = int64(60000)
+	refreshCooldownMs = int64(60000)
+)
 
 // OAuthPending is one in-flight device authorization (Plan 09 §6).
 type OAuthPending struct {
@@ -130,7 +144,7 @@ type OAuthPending struct {
 }
 
 func NewManager() *Manager {
-	return &Manager{servers: map[string]*Server{}, clients: map[string]Client{}, pending: map[string]*OAuthPending{}}
+	return &Manager{servers: map[string]*Server{}, clients: map[string]Client{}, pending: map[string]*OAuthPending{}, tokenExpiry: map[string]int64{}, refreshCool: map[string]int64{}}
 }
 
 func (m *Manager) Add(s Server, c Client) {
@@ -438,6 +452,7 @@ func (m *Manager) Prompts() []NamespacedPrompt {
 // wrapped as untrusted data (Plan 09 §7: same EscapeFragment treatment as
 // tool results).
 func (m *Manager) ReadResource(ctx context.Context, server, uri string) (string, error) {
+	m.maybeRefresh(ctx, server)
 	m.mu.Lock()
 	s, ok := m.servers[server]
 	c := m.clients[server]
@@ -462,6 +477,7 @@ func (m *Manager) ReadResource(ctx context.Context, server, uri string) (string,
 // GetPrompt renders one prompt template via the owning server. Output is
 // wrapped as untrusted data (Plan 09 §7).
 func (m *Manager) GetPrompt(ctx context.Context, server, name, args string) (string, error) {
+	m.maybeRefresh(ctx, server)
 	m.mu.Lock()
 	s, ok := m.servers[server]
 	c := m.clients[server]
@@ -662,12 +678,79 @@ func (m *Manager) ClearOAuthPending(server string) {
 	delete(m.pending, server)
 }
 
+// NoteTokenExpiry records (or clears, when <= 0) the access-token expiry the
+// last token grant reported. Only tracked servers auto-refresh.
+func (m *Manager) NoteTokenExpiry(server string, expiresAtMs int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tokenExpiry == nil {
+		m.tokenExpiry = map[string]int64{}
+	}
+	if expiresAtMs > 0 {
+		m.tokenExpiry[server] = expiresAtMs
+	} else {
+		delete(m.tokenExpiry, server)
+	}
+}
+
+// TokenExpiry reports the tracked expiry, if any.
+func (m *Manager) TokenExpiry(server string) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	exp, ok := m.tokenExpiry[server]
+	return exp, ok
+}
+
+// maybeRefresh performs a best-effort lazy refresh for oauth servers whose
+// tracked token is past (skew-adjusted) expiry. It never holds the lock
+// across network I/O; at most one attempt per server per cooldown window
+// fires, and failures keep the old token.
+func (m *Manager) maybeRefresh(ctx context.Context, server string) {
+	m.mu.Lock()
+	s, ok := m.servers[server]
+	if !ok || s.Auth != "oauth" || m.RefreshFunc == nil {
+		m.mu.Unlock()
+		return
+	}
+	exp, tracked := m.tokenExpiry[server]
+	now := time.Now().UTC().UnixMilli()
+	if !tracked || exp <= 0 || now < exp-refreshSkewMs {
+		m.mu.Unlock()
+		return
+	}
+	if now-m.refreshCool[server] < refreshCooldownMs {
+		m.mu.Unlock()
+		return
+	}
+	if m.refreshCool == nil {
+		m.refreshCool = map[string]int64{}
+	}
+	m.refreshCool[server] = now
+	fn, cfg := m.RefreshFunc, s.OAuth
+	m.mu.Unlock()
+	tok, err := fn(ctx, server, cfg)
+	if err != nil {
+		return
+	}
+	scheme := tok.TokenType
+	if scheme == "" {
+		scheme = "Bearer"
+	}
+	_ = m.SetAuthHeader(server, scheme+" "+tok.AccessToken)
+	if tok.ExpiresInSec > 0 {
+		m.NoteTokenExpiry(server, time.Now().UTC().UnixMilli()+tok.ExpiresInSec*1000)
+	} else {
+		m.NoteTokenExpiry(server, 0)
+	}
+}
+
 // Call invokes one namespaced MCP tool with fragment-safe output (Plan 09 §7).
 func (m *Manager) Call(ctx context.Context, wire string, args string) (string, error) {
 	server, real, ok := m.RealName(wire)
 	if !ok {
 		return "", fmt.Errorf("unknown mcp tool: %s", wire)
 	}
+	m.maybeRefresh(ctx, server)
 	m.mu.Lock()
 	c := m.clients[server]
 	m.mu.Unlock()

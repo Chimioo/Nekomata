@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -188,6 +189,45 @@ func TestMCPOAuthRefresh(t *testing.T) {
 	}
 	if _, ok := svc.Secrets.Mem["mcp:s:refresh"]; ok {
 		t.Fatal("revoked refresh token must be dropped")
+	}
+}
+
+func TestMCPOAuthAutoRefreshOnAppCall(t *testing.T) {
+	svc := oauthService(t, scriptOAuthDoer{fn: func(r *http.Request) (*http.Response, error) {
+		t.Fatal("manual paths must not hit the IdP here")
+		return oauthJSON(500, `{}`), nil
+	}})
+	mgr := svc.MCP
+	mgr.Add(mcp.Server{
+		ID: "t", Transport: "http", Enabled: true, Status: "ready", Auth: "oauth",
+		OAuth: mcp.OAuthConfig{ClientID: "c"},
+	}, &appFake{tools: []mcp.ToolDef{{Name: "calc"}}})
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetAuthHeader("t", "Bearer tok-old"); err != nil {
+		t.Fatal(err)
+	}
+	// Expired token: the app call must transparently rotate first.
+	mgr.NoteTokenExpiry("t", 1)
+	refreshed := 0
+	mgr.RefreshFunc = func(context.Context, string, mcp.OAuthConfig) (mcp.Token, error) {
+		refreshed++
+		return mcp.Token{AccessToken: "tok-fresh", ExpiresInSec: 3600}, nil
+	}
+	res, err := svc.MCPAppCall("t", "c1", "calc", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["result"] != "ran:calc" || refreshed != 1 {
+		t.Fatalf("rotated call: %+v refreshed=%d", res, refreshed)
+	}
+	srv, _ := mgr.GetServer("t")
+	if srv.Headers["Authorization"] != "Bearer tok-fresh" {
+		t.Fatalf("header: %+v", srv.Headers)
+	}
+	if exp, ok := mgr.TokenExpiry("t"); !ok || exp <= 0 {
+		t.Fatalf("expiry must rotate: %d %v", exp, ok)
 	}
 }
 

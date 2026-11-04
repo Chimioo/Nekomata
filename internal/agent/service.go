@@ -746,6 +746,11 @@ func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
 		scheme = "Bearer"
 	}
 	_ = s.MCP.SetAuthHeader(server, scheme+" "+tok.AccessToken)
+	if tok.ExpiresInSec > 0 {
+		s.MCP.NoteTokenExpiry(server, time.Now().UTC().UnixMilli()+tok.ExpiresInSec*1000)
+	} else {
+		s.MCP.NoteTokenExpiry(server, 0)
+	}
 	s.MCP.ClearOAuthPending(server)
 	s.MCP.SetStatus(server, "ready")
 	out := map[string]any{"server": server, "status": "complete"}

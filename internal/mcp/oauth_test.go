@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,5 +197,81 @@ func TestRefreshToken(t *testing.T) {
 	cfg3 := OAuthConfig{ClientID: "x", TokenURL: srv3.URL + "/token"}
 	if _, err := RefreshToken(ctx, nil, cfg3, "ref-1"); err == nil {
 		t.Fatal("malformed response must fail")
+	}
+}
+
+func TestAutoRefreshOnUse(t *testing.T) {
+	ctx := context.Background()
+	newMgr := func() (*Manager, *int) {
+		m := NewManager()
+		m.Add(Server{
+			ID: "s", Transport: "http", Enabled: true, Status: "ready",
+			Auth: "oauth", OAuth: OAuthConfig{ClientID: "x"},
+		}, &fullClient{tools: []ToolDef{{Name: "calc"}}})
+		if err := m.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.SetAuthHeader("s", "Bearer old"); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		m.RefreshFunc = func(context.Context, string, OAuthConfig) (Token, error) {
+			calls++
+			return Token{AccessToken: "tok-new", ExpiresInSec: 3600}, nil
+		}
+		return m, &calls
+	}
+	// Expired token triggers exactly one refresh; header and expiry rotate.
+	m, calls := newMgr()
+	m.NoteTokenExpiry("s", 1)
+	out, err := m.Call(ctx, "mcp__s__calc", "{}")
+	if err != nil || out != "ok:calc" {
+		t.Fatalf("call: %q %v", out, err)
+	}
+	if *calls != 1 {
+		t.Fatalf("expired token must refresh once, got %d", *calls)
+	}
+	srv, _ := m.GetServer("s")
+	if srv.Headers["Authorization"] != "Bearer tok-new" {
+		t.Fatalf("header: %+v", srv.Headers)
+	}
+	if exp, ok := m.TokenExpiry("s"); !ok || exp <= 0 {
+		t.Fatalf("expiry must rotate: %d %v", exp, ok)
+	}
+	// Fresh token: no refresh. Cooldown also suppresses immediate repeats.
+	out, err = m.Call(ctx, "mcp__s__calc", "{}")
+	if err != nil || *calls != 1 {
+		t.Fatalf("fresh token must not refresh: %q %v %d", out, err, *calls)
+	}
+	// Refresh failure keeps the old token and surfaces the tool result.
+	m2, calls2 := newMgr()
+	m2.RefreshFunc = func(context.Context, string, OAuthConfig) (Token, error) {
+		*calls2++
+		return Token{}, fmt.Errorf("idp down")
+	}
+	m2.NoteTokenExpiry("s", 1)
+	if _, err := m2.Call(ctx, "mcp__s__calc", "{}"); err != nil {
+		t.Fatalf("failed refresh must fall through to old token: %v", err)
+	}
+	if *calls2 != 1 {
+		t.Fatalf("exactly one attempt: %d", *calls2)
+	}
+	if _, err := m2.Call(ctx, "mcp__s__calc", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if *calls2 != 1 {
+		t.Fatalf("cooldown must suppress repeats: %d", *calls2)
+	}
+	// Non-oauth servers and missing RefreshFunc never trigger.
+	m3 := NewManager()
+	m3.Add(Server{ID: "plain", Transport: "http", Enabled: true, Status: "ready"}, &fullClient{tools: []ToolDef{{Name: "calc"}}})
+	_ = m3.Refresh(ctx)
+	m3.NoteTokenExpiry("plain", 1)
+	m3.RefreshFunc = func(context.Context, string, OAuthConfig) (Token, error) {
+		t.Fatal("non-oauth server must not refresh")
+		return Token{}, nil
+	}
+	if _, err := m3.Call(ctx, "mcp__plain__calc", "{}"); err != nil {
+		t.Fatal(err)
 	}
 }

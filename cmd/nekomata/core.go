@@ -227,6 +227,15 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		mcpMgr.Add(srv, nil)
 	}
 	_ = mcpMgr.StartAll(ctx)
+	// Lazy OAuth auto-refresh (no background goroutines): the manager calls
+	// back here when a tracked token is past (skew-adjusted) expiry.
+	mcpMgr.RefreshFunc = func(ctx context.Context, server string, cfg mcp.OAuthConfig) (mcp.Token, error) {
+		refresh, ok := secrets.Mem["mcp:"+server+":refresh"]
+		if !ok || refresh == "" {
+			return mcp.Token{}, fmt.Errorf("oauth: no stored refresh token for %s", server)
+		}
+		return mcp.RefreshToken(ctx, nil, cfg, refresh)
+	}
 	for _, t := range mcpMgr.Tools() {
 		wire := t.Wire
 		_ = reg.Register(tool.Tool{
