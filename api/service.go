@@ -29,6 +29,9 @@ type AdvancedCore interface {
 	StartTurnFull(threadID, text string, attachments []map[string]any, overrides map[string]any, clientReqID string) (string, error)
 	SteerTurn(threadID, message string) error
 	InterruptTurn(threadID string) error
+	// CompactThread forces an L2 compaction with operator focus (Plan 05 §5.5);
+	// returns the appended compaction item.
+	CompactThread(threadID, focus string) (Item, error)
 
 	// approvals / elicitation
 	GetApproval(id string) (map[string]any, error)

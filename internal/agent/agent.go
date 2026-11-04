@@ -82,6 +82,13 @@ func New(st store.Store, eng ctxeng.Engine, hub provider.Hub, tools tool.Registr
 	}
 }
 
+// CompactNow forces an L2 compaction with operator focus (Plan 05 §5.5).
+// It runs outside the turn loop so /compact stays responsive while a turn
+// streams; callers hold no locks (the engine serializes store writes).
+func (r *Runtime) CompactNow(threadID, focus string) (domain.Item, error) {
+	return r.eng.CompactNow(threadID, focus)
+}
+
 // SetEventSink installs the NMP notification bridge (gateway writer).
 func (r *Runtime) SetEventSink(fn func(threadID, method string, params map[string]any)) {
 	r.EventSink = fn

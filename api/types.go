@@ -162,6 +162,7 @@ var MethodWhitelist = []string{
 	"turn/start",
 	"turn/interrupt",
 	"turn/steer",
+	"turn/compact",
 	"approval/respond",
 	"elicit/respond",
 	"config/read",

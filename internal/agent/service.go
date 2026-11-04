@@ -260,6 +260,19 @@ func (s *Service) InterruptTurn(threadID string) error {
 	return s.R.Interrupt(context.Background(), threadID)
 }
 
+// CompactThread forces an L2 compaction with operator focus (manual
+// /compact; Plan 05 §5.5 + /compact). The compaction item is broadcast so
+// attached UIs can collapse history without waiting for the next read.
+func (s *Service) CompactThread(threadID, focus string) (api.Item, error) {
+	it, err := s.R.CompactNow(threadID, focus)
+	if err != nil {
+		return api.Item{}, err
+	}
+	saved := toAPIItem(it)
+	s.Broadcast(threadID, "item/completed", map[string]any{"thread": threadID, "item": saved})
+	return saved, nil
+}
+
 func (s *Service) UpdateThreadTitle(threadID, title string) error {
 	return s.R.st.UpdateThread(context.Background(), threadID, func(t *domain.Thread) error {
 		t.Title = title

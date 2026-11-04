@@ -47,6 +47,12 @@ void main() {
       expect(c.kind, SlashKind.unknown);
       expect(c.arg, 'frobnicate');
     });
+    test('compact carries focus', () {
+      expect(parseSlash('/compact').kind, SlashKind.compact);
+      expect(parseSlash('/COMPACT ship it').kind, SlashKind.compact);
+      expect(parseSlash('/COMPACT ship it').arg, 'ship it');
+      expect(parseSlash('/compact').arg, isEmpty);
+    });
   });
 
   group('ElicitDialog', () {
@@ -224,6 +230,34 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('WXYZ-99'), findsNothing); // complete closes
       expect(polls, 2);
+    });
+
+    testWidgets('/compact calls turn/compact and refreshes', (tester) async {
+      final fake = FakeNmpClient();
+      fake.handlers['turn/compact'] = (params) {
+        expect(params['thread_id'], 'th-1');
+        expect(params['focus'], 'ship it');
+        return {
+          'item': {
+            'id': 'c1',
+            'kind': 'compaction',
+            'payload': {'variant': 'full', 'covers': '[1, 4]'},
+          },
+        };
+      };
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '/compact ship it');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(
+        fake.requests.where((r) => r['method'] == 'turn/compact'),
+        hasLength(1),
+      );
+      expect(find.textContaining('Compacted [1, 4]'), findsOneWidget);
+      expect(fake.requests.where((r) => r['method'] == 'turn/start'), isEmpty);
     });
   });
 }

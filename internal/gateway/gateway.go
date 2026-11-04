@@ -398,6 +398,15 @@ func (s *Server) dispatchInner(ctx context.Context, connID string, req api.Reque
 			return nil, toRPC(err)
 		}
 		return map[string]any{"ok": true}, nil
+	case "turn/compact":
+		if !adv {
+			return unsupported()
+		}
+		item, err := ac.CompactThread(pstr(p, "thread_id"), pstr(p, "focus"))
+		if err != nil {
+			return nil, toRPC(err)
+		}
+		return map[string]any{"item": item}, nil
 	case "turn/interrupt":
 		if !adv {
 			return unsupported()

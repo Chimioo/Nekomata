@@ -28,6 +28,7 @@ func Schema() map[string]any {
 		"initialize": "none", "authenticate": "none", "authenticate/challenge": "none",
 		"thread/list": "observe", "thread/read": "observe", "thread/search": "observe",
 		"thread/attach": "observe", "thread/detach": "observe",
+		"turn/compact": "chat",
 		"config/read": "observe", "config/schema": "observe",
 		"system/info": "observe", "system/doctor": "observe", "system/usage": "observe", "system/ping": "observe",
 		"executor/list": "observe", "skill/list": "observe", "skill/read": "observe",

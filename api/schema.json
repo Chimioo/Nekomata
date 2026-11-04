@@ -202,6 +202,9 @@
     "thread/updated": {
       "scope": "chat"
     },
+    "turn/compact": {
+      "scope": "chat"
+    },
     "turn/interrupt": {
       "scope": "chat"
     },

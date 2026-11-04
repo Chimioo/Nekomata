@@ -369,6 +369,9 @@ class _ChatPageState extends State<ChatPage> {
       case SlashKind.doctor:
         await _showDoctor();
         return;
+      case SlashKind.compact:
+        await _runCompact(cmd.arg);
+        return;
       case SlashKind.unknown:
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -392,9 +395,25 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       builder: (_) => const AlertDialog(
         title: Text('Commands'),
-        content: SelectableText('/help — this list\n/interrupt — stop the current turn\n/doctor — Core self-check report'),
+        content: SelectableText('/help — this list\n/interrupt — stop the current turn\n/doctor — Core self-check report\n/compact [focus] — compress history now'),
       ),
     );
+  }
+
+  Future<void> _runCompact(String focus) async {
+    try {
+      final res = await widget.client.request('turn/compact', {'thread_id': _threadId, 'focus': focus});
+      final item = (res['item'] as Map?)?.cast<String, dynamic>();
+      final payload = (item?['payload'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      final covers = payload['covers']?.toString() ?? '';
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Compacted $covers (${payload['variant'] ?? 'summary'})')),
+      );
+      await _openThread();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
   }
 
   Future<void> _showDoctor() async {
@@ -691,7 +710,7 @@ class _CollapsibleCard extends StatelessWidget {
 
 /// Slash commands understood by the chat input (Plan 16 §2 subset backed by
 /// NMP: /help is local, /interrupt and /doctor call the Core).
-enum SlashKind { none, help, interrupt, doctor, unknown }
+enum SlashKind { none, help, interrupt, doctor, compact, unknown }
 
 class SlashCommand {
   const SlashCommand(this.kind, [this.arg = '']);
@@ -704,6 +723,7 @@ SlashCommand parseSlash(String text) {
   if (!t.startsWith('/')) return const SlashCommand(SlashKind.none);
   final space = t.indexOf(' ');
   final cmd = (space < 0 ? t.substring(1) : t.substring(1, space)).toLowerCase();
+  final rest = space < 0 ? '' : t.substring(space + 1).trim();
   switch (cmd) {
     case 'help':
       return const SlashCommand(SlashKind.help);
@@ -712,6 +732,8 @@ SlashCommand parseSlash(String text) {
       return const SlashCommand(SlashKind.interrupt);
     case 'doctor':
       return const SlashCommand(SlashKind.doctor);
+    case 'compact':
+      return SlashCommand(SlashKind.compact, rest);
     default:
       return SlashCommand(SlashKind.unknown, cmd);
   }
