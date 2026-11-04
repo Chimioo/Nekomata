@@ -137,6 +137,7 @@ void main() {
             authUrl: 'https://auth.ex/go',
             code: 'ABCD-12',
             onCheck: () async => true,
+            onOpen: () async => true,
           ),
         ),
       ));
@@ -155,6 +156,7 @@ void main() {
             authUrl: 'https://auth.ex/go',
             code: 'ABCD-12',
             onCheck: () async => false,
+            onOpen: () async => true,
           ),
         ),
       ));
@@ -162,6 +164,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('ABCD-12'), findsOneWidget);
       expect(find.textContaining('Still waiting'), findsOneWidget);
+    });
+
+    testWidgets('open browser calls opener; failure shows hint', (tester) async {
+      var opened = 0;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: OAuthDialog(
+            server: 'docs',
+            authUrl: 'https://auth.ex/go',
+            code: 'ABCD-12',
+            onCheck: () async => false,
+            onOpen: () async {
+              opened++;
+              return false;
+            },
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Open browser'));
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      expect(find.textContaining('Could not open a browser'), findsOneWidget);
     });
   });
 
@@ -205,6 +229,7 @@ void main() {
 
     testWidgets('oauth event drives check loop to completion', (tester) async {
       final fake = FakeNmpClient();
+      final opened = <String>[];
       var polls = 0;
       fake.handlers['mcp/oauthCallback'] = (_) {
         polls++;
@@ -212,7 +237,14 @@ void main() {
         return {'status': 'complete'};
       };
       await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        home: ChatPage(
+          client: fake,
+          thread: {'id': 'th-1', 'title': 't'},
+          openUrl: (uri) async {
+            opened.add(uri.toString());
+            return true;
+          },
+        ),
       ));
       await tester.pumpAndSettle();
       fake.emit({
@@ -223,6 +255,9 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('WXYZ-99'), findsOneWidget);
+      await tester.tap(find.text('Open browser'));
+      await tester.pumpAndSettle();
+      expect(opened, ['https://auth.ex/go']);
       await tester.tap(find.text('Check'));
       await tester.pumpAndSettle();
       expect(find.text('WXYZ-99'), findsOneWidget); // still pending

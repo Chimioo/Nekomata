@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'app_sandbox.dart';
 import 'mentions.dart';
@@ -216,9 +217,12 @@ class _ThreadsPageState extends State<ThreadsPage> {
 }
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key, required this.client, required this.thread});
+  const ChatPage({super.key, required this.client, required this.thread, this.openUrl});
   final NmpClientBase client;
   final Map<String, dynamic> thread;
+  /// Opens a URL in the system browser. Defaults to url_launcher's external
+  /// application mode; tests inject a fake.
+  final Future<bool> Function(Uri url)? openUrl;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -555,6 +559,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _showOAuth(String server, String authUrl, String code) async {
+    final open = widget.openUrl ??
+        (Uri url) => launchUrl(url, mode: LaunchMode.externalApplication);
     try {
       await showDialog<void>(
         context: context,
@@ -567,6 +573,15 @@ class _ChatPageState extends State<ChatPage> {
             try {
               final res = await widget.client.request('mcp/oauthCallback', {'server': server});
               return res['status']?.toString() == 'complete';
+            } catch (_) {
+              return false;
+            }
+          },
+          onOpen: () async {
+            final uri = Uri.tryParse(authUrl);
+            if (uri == null || !uri.hasScheme) return false;
+            try {
+              return await open(uri);
             } catch (_) {
               return false;
             }
@@ -882,7 +897,9 @@ class _ElicitDialogState extends State<ElicitDialog> {
 
 /// Device-code login (Plan 09 §6 fallback): the Core already emitted
 /// mcp/oauth{auth_url, fallback_code}; the user completes authorization on
-/// any device and taps Check until the Core reports complete.
+/// any device and taps Check until the Core reports complete. [onOpen]
+/// launches the system browser (injectable for tests); clipboard copy needs
+/// no plugin since all strings render as [SelectableText].
 class OAuthDialog extends StatefulWidget {
   const OAuthDialog({
     super.key,
@@ -890,11 +907,13 @@ class OAuthDialog extends StatefulWidget {
     required this.authUrl,
     required this.code,
     required this.onCheck,
+    required this.onOpen,
   });
   final String server;
   final String authUrl;
   final String code;
   final Future<bool> Function() onCheck;
+  final Future<bool> Function() onOpen;
 
   @override
   State<OAuthDialog> createState() => _OAuthDialogState();
@@ -917,6 +936,19 @@ class _OAuthDialogState extends State<OAuthDialog> {
     } else {
       setState(() => _status = 'Still waiting — complete authorization, then check again.');
     }
+  }
+
+  Future<void> _open() async {
+    setState(() {
+      _checking = true;
+      _status = null;
+    });
+    final ok = await widget.onOpen();
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      if (!ok) _status = 'Could not open a browser — long-press to copy the URL instead.';
+    });
   }
 
   @override
@@ -944,6 +976,7 @@ class _OAuthDialogState extends State<OAuthDialog> {
       ),
       actions: [
         TextButton(onPressed: _checking ? null : () => Navigator.pop(context), child: const Text('Later')),
+        TextButton(onPressed: _checking ? null : _open, child: const Text('Open browser')),
         FilledButton(
           onPressed: _checking ? null : _check,
           child: _checking
