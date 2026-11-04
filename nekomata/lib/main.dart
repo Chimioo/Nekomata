@@ -125,7 +125,7 @@ class _EndpointPageState extends State<EndpointPage> {
 
 class ThreadsPage extends StatefulWidget {
   const ThreadsPage({super.key, required this.client});
-  final NmpClient client;
+  final NmpClientBase client;
 
   @override
   State<ThreadsPage> createState() => _ThreadsPageState();
@@ -215,7 +215,7 @@ class _ThreadsPageState extends State<ThreadsPage> {
 
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, required this.client, required this.thread});
-  final NmpClient client;
+  final NmpClientBase client;
   final Map<String, dynamic> thread;
 
   @override
@@ -227,6 +227,8 @@ class _ChatPageState extends State<ChatPage> {
   final _scroll = ScrollController();
   final List<Map<String, dynamic>> _items = [];
   final Map<String, String> _streaming = {};
+  final Set<String> _openElicits = {};
+  final Set<String> _openOAuth = {};
   StreamSubscription? _sub;
   bool _busy = false;
   String? _error;
@@ -301,6 +303,28 @@ class _ChatPageState extends State<ChatPage> {
           );
         }
         break;
+      case 'elicit/request':
+        final elicitId = e['elicit_id']?.toString();
+        if (elicitId != null && _openElicits.add(elicitId)) {
+          _showElicit(elicitId, e);
+        }
+        break;
+      case 'mcp/oauth':
+        final server = e['server']?.toString();
+        final authUrl = e['auth_url']?.toString();
+        if (server != null && authUrl != null && _openOAuth.add(server)) {
+          _showOAuth(server, authUrl, e['fallback_code']?.toString() ?? '');
+        }
+        break;
+      case 'mcp/app':
+        final uri = e['uri']?.toString() ?? '';
+        final server = e['server']?.toString() ?? '';
+        if (mounted && uri.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('MCP app ready: $uri ($server)'), duration: const Duration(seconds: 6)),
+          );
+        }
+        break;
     }
   }
 
@@ -332,6 +356,27 @@ class _ChatPageState extends State<ChatPage> {
     final text = _input.text.trim();
     if (text.isEmpty || _busy) return;
     _input.clear();
+    final cmd = parseSlash(text);
+    switch (cmd.kind) {
+      case SlashKind.none:
+        break;
+      case SlashKind.help:
+        _showHelp();
+        return;
+      case SlashKind.interrupt:
+        await _interrupt();
+        return;
+      case SlashKind.doctor:
+        await _showDoctor();
+        return;
+      case SlashKind.unknown:
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Unknown command /${cmd.arg} — try /help')),
+          );
+        }
+        return;
+    }
     try {
       await widget.client.request('turn/start', {'thread_id': _threadId, 'message': text});
       setState(() => _busy = true);
@@ -341,10 +386,112 @@ class _ChatPageState extends State<ChatPage> {
     _scrollDown();
   }
 
+  void _showHelp() {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (_) => const AlertDialog(
+        title: Text('Commands'),
+        content: SelectableText('/help — this list\n/interrupt — stop the current turn\n/doctor — Core self-check report'),
+      ),
+    );
+  }
+
+  Future<void> _showDoctor() async {
+    Map<String, dynamic> res;
+    try {
+      res = await widget.client.request('system/doctor', {});
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      return;
+    }
+    if (!mounted) return;
+    final checks = (res['checks'] as List? ?? [])
+        .map((e) => (e as Map).cast<String, dynamic>())
+        .toList();
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Core self-check'),
+        content: SizedBox(
+          width: 320,
+          child: checks.isEmpty
+              ? const Text('No checks reported.')
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final c in checks)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          c['status'] == 'ok' ? Icons.check_circle : Icons.warning,
+                          size: 20,
+                        ),
+                        title: Text(c['name']?.toString() ?? '?'),
+                        subtitle: Text(c['detail']?.toString() ?? ''),
+                      ),
+                  ],
+                ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+      ),
+    );
+  }
+
   Future<void> _interrupt() async {
     try {
       await widget.client.request('turn/interrupt', {'thread_id': _threadId});
     } catch (_) {}
+  }
+
+  Future<void> _showElicit(String elicitId, Map<String, dynamic> e) async {
+    try {
+      final schema = (e['schema'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      final options = ((schema['options'] as List?) ?? [])
+          .map((x) => x.toString())
+          .toList();
+      final answer = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ElicitDialog(
+          prompt: e['prompt']?.toString() ?? 'Input needed',
+          options: options,
+        ),
+      );
+      await widget.client.request('elicit/respond', {
+        'elicit_id': elicitId,
+        'result': {'answer': answer ?? ''},
+      });
+    } catch (_) {
+      // Connection lost mid-elicit; the turn will surface the failure.
+    } finally {
+      _openElicits.remove(elicitId);
+    }
+  }
+
+  Future<void> _showOAuth(String server, String authUrl, String code) async {
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => OAuthDialog(
+          server: server,
+          authUrl: authUrl,
+          code: code,
+          onCheck: () async {
+            try {
+              final res = await widget.client.request('mcp/oauthCallback', {'server': server});
+              return res['status']?.toString() == 'complete';
+            } catch (_) {
+              return false;
+            }
+          },
+        ),
+      );
+    } finally {
+      _openOAuth.remove(server);
+    }
   }
 
   void _scrollDown() {
@@ -538,6 +685,169 @@ class _CollapsibleCard extends StatelessWidget {
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         children: [Align(alignment: Alignment.centerLeft, child: child)],
       ),
+    );
+  }
+}
+
+/// Slash commands understood by the chat input (Plan 16 §2 subset backed by
+/// NMP: /help is local, /interrupt and /doctor call the Core).
+enum SlashKind { none, help, interrupt, doctor, unknown }
+
+class SlashCommand {
+  const SlashCommand(this.kind, [this.arg = '']);
+  final SlashKind kind;
+  final String arg;
+}
+
+SlashCommand parseSlash(String text) {
+  final t = text.trim();
+  if (!t.startsWith('/')) return const SlashCommand(SlashKind.none);
+  final space = t.indexOf(' ');
+  final cmd = (space < 0 ? t.substring(1) : t.substring(1, space)).toLowerCase();
+  switch (cmd) {
+    case 'help':
+      return const SlashCommand(SlashKind.help);
+    case 'interrupt':
+    case 'stop':
+      return const SlashCommand(SlashKind.interrupt);
+    case 'doctor':
+      return const SlashCommand(SlashKind.doctor);
+    default:
+      return SlashCommand(SlashKind.unknown, cmd);
+  }
+}
+
+/// ask_user prompt. Options render as buttons when the elicitation schema
+/// carries them; otherwise (and additionally) a free-text field is offered.
+/// Cancel submits an empty answer so the turn never hangs: elicit/request
+/// has no server-side expiry.
+class ElicitDialog extends StatefulWidget {
+  const ElicitDialog({super.key, required this.prompt, required this.options});
+  final String prompt;
+  final List<String> options;
+
+  @override
+  State<ElicitDialog> createState() => _ElicitDialogState();
+}
+
+class _ElicitDialogState extends State<ElicitDialog> {
+  final _answer = TextEditingController();
+
+  @override
+  void dispose() {
+    _answer.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Input needed'),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SelectableText(widget.prompt),
+            if (widget.options.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final o in widget.options)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context, o),
+                    child: Text(o),
+                  ),
+                ),
+            ],
+            TextField(
+              controller: _answer,
+              decoration: const InputDecoration(labelText: 'Answer', border: OutlineInputBorder()),
+              onSubmitted: (v) => Navigator.pop(context, v),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, _answer.text), child: const Text('Send')),
+      ],
+    );
+  }
+}
+
+/// Device-code login (Plan 09 §6 fallback): the Core already emitted
+/// mcp/oauth{auth_url, fallback_code}; the user completes authorization on
+/// any device and taps Check until the Core reports complete.
+class OAuthDialog extends StatefulWidget {
+  const OAuthDialog({
+    super.key,
+    required this.server,
+    required this.authUrl,
+    required this.code,
+    required this.onCheck,
+  });
+  final String server;
+  final String authUrl;
+  final String code;
+  final Future<bool> Function() onCheck;
+
+  @override
+  State<OAuthDialog> createState() => _OAuthDialogState();
+}
+
+class _OAuthDialogState extends State<OAuthDialog> {
+  bool _checking = false;
+  String? _status;
+
+  Future<void> _check() async {
+    setState(() {
+      _checking = true;
+      _status = null;
+    });
+    final done = await widget.onCheck();
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (done) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _status = 'Still waiting — complete authorization, then check again.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Authorize ${widget.server}'),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Open this URL on any device:'),
+            const SizedBox(height: 4),
+            SelectableText(widget.authUrl),
+            const SizedBox(height: 12),
+            const Text('Enter this code:'),
+            SelectableText(widget.code, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+            if (_status != null) ...[
+              const SizedBox(height: 12),
+              Text(_status!),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: _checking ? null : () => Navigator.pop(context), child: const Text('Later')),
+        FilledButton(
+          onPressed: _checking ? null : _check,
+          child: _checking
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Check'),
+        ),
+      ],
     );
   }
 }

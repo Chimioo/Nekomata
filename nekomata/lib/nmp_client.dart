@@ -4,7 +4,16 @@ import 'dart:io';
 
 /// One NMP JSON-RPC client (TCP line framing or WebSocket text messages).
 /// The UI only speaks NMP: it never imports Core packages (Plan 01/16).
-class NmpClient {
+///
+/// [NmpClientBase] is the seam ChatPage/ThreadsPage program against so widget
+/// tests can inject scripted fakes; [NmpClient] is the real transport.
+abstract class NmpClientBase {
+  Future<Map<String, dynamic>> request(String method, [Map<String, dynamic> params = const {}]);
+  Stream<Map<String, dynamic>> get events;
+  Future<void> close();
+}
+
+class NmpClient implements NmpClientBase {
   NmpClient({required this.host, required this.port, this.useWebSocket = false, this.tls = false});
 
   final String host;
@@ -22,6 +31,7 @@ class NmpClient {
       StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<String> _status = StreamController<String>.broadcast();
 
+  @override
   Stream<Map<String, dynamic>> get events => _events.stream;
   Stream<String> get status => _status.stream;
   bool get connected => _socket != null || _ws != null;
@@ -111,6 +121,7 @@ class NmpClient {
     }
   }
 
+  @override
   Future<Map<String, dynamic>> request(String method, [Map<String, dynamic> params = const {}]) async {
     final id = 'req-${++_seq}';
     final completer = Completer<Map<String, dynamic>>();
@@ -122,6 +133,7 @@ class NmpClient {
     });
   }
 
+  @override
   Future<void> close() async {
     await _sub?.cancel();
     await _ws?.close();
