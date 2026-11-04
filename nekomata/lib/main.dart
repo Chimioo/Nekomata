@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'app_sandbox.dart';
 import 'nmp_client.dart';
 
 void main() {
@@ -317,13 +318,9 @@ class _ChatPageState extends State<ChatPage> {
         }
         break;
       case 'mcp/app':
-        final uri = e['uri']?.toString() ?? '';
-        final server = e['server']?.toString() ?? '';
-        if (mounted && uri.isNotEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('MCP app ready: $uri ($server)'), duration: const Duration(seconds: 6)),
-          );
-        }
+        final item = appChatItem(e);
+        setState(() => _items.add(item));
+        _scrollDown();
         break;
     }
   }
@@ -642,6 +639,22 @@ class _ChatPageState extends State<ChatPage> {
             textAlign: TextAlign.center,
             style: TextStyle(color: Theme.of(context).colorScheme.outline, fontSize: 11),
           ),
+        );
+      case 'mcp_app_valid':
+        return McpAppCard(
+          app: AppAdvert(
+            server: payload['server']?.toString() ?? '',
+            uri: payload['uri']?.toString() ?? '',
+            mime: payload['mime']?.toString() ?? '',
+            sha256: payload['sha256']?.toString() ?? '',
+            size: (payload['size'] as num? ?? 0).toInt(),
+            csp: payload['csp']?.toString() ?? '',
+          ),
+        );
+      case 'mcp_app_blocked':
+        return AppWarningCard(
+          reasons: ((payload['reasons'] as List?) ?? []).map((x) => x.toString()).toList(),
+          rawUri: payload['uri']?.toString() ?? '',
         );
       case 'environment_context':
       case 'memory_injection':

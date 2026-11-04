@@ -259,5 +259,43 @@ void main() {
       expect(find.textContaining('Compacted [1, 4]'), findsOneWidget);
       expect(fake.requests.where((r) => r['method'] == 'turn/start'), isEmpty);
     });
+
+    testWidgets('mcp/app valid event renders app card', (tester) async {
+      final fake = FakeNmpClient();
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      fake.emit({
+        '__method': 'mcp/app',
+        'server': 'docs',
+        'uri': 'ui://guide',
+        'mime': 'text/html',
+        'sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        'size': 1234,
+        'csp': "default-src 'none'",
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('ui://guide'), findsOneWidget);
+    });
+
+    testWidgets('mcp/app invalid event renders warning', (tester) async {
+      final fake = FakeNmpClient();
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      fake.emit({
+        '__method': 'mcp/app',
+        'server': 'docs',
+        'uri': 'https://evil.ex/x',
+        'mime': 'text/html',
+        'sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        'size': 10,
+        'csp': "default-src 'none'",
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Blocked app resource'), findsOneWidget);
+    });
   });
 }
