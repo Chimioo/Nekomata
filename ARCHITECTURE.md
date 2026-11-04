@@ -76,7 +76,7 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、relay 转发；远程 Executor(P3) 未做 |
 | 15 Obs/Security | 完成（P1） | Redact/audit/doctor/inspector；OTel 指标未启用 |
 | 16 CLI/Mobile | CLI 完成；移动打包脚本完成 | Android 交叉编译产物由脚本生成；前台 Service 壳为 M5 增量 |
-| 17 Testing | 核心套件+fuzz 种子完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）；性能基准已建（阈值未冻结，不卡 CI）；混沌/nightly 未进 CI |
+| 17 Testing | 核心套件+一致性/混沌完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）+ 有损链路 attach 零丢零重混沌测试；性能基准已建（阈值未冻结，不卡 CI）；nightly 评测未进 CI |
 
 ## 3. 关键不变量（已落实）
 
@@ -143,7 +143,7 @@ model = "deepseek-chat"
 - Noise IK/XX E2E 与 Relay 密钥不可见：Relay 目前转发不透明帧但未加密（M6）。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
 - MCP Apps（ui:// 沙箱 WebView）与 OAuth device-code 流程仅保留接口与事件位；资源/提示词的传输、目录、Agent 回路消费与 NMP 方法面（`mcp/resource_list|read`、`mcp/prompt_list|get`，observe 域）已落地，UI 侧 @/斜杠交互为后续增量。
-- 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus、混沌/nightly 评测未进 CI；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），性能基线已建（见下 §7.5）。
+- 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus、nightly 评测未进 CI；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
 - Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
   产物不提交仓库。
 - skill_used 自动标记与 tool_budget 分阶段加载（tool_search/tool_expand）已落地；离线记忆整理仍为 P2。
@@ -156,4 +156,4 @@ model = "deepseek-chat"
 2. M5 Android 前台 Service/私有目录/Keystore 代管。
 3. MCP Apps 渲染/OAuth 流程与 UI 侧 @/斜杠交互。
 4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。
-5. 性能基线阈值冻结（当前本机内存后端基线：BuildRequest10k ~8.1ms/op，ListItems 页100 ~0.65ms/op，SearchItems LIMIT50 ~0.69ms/op；混沌/nightly 仍未进 CI）。
+5. 性能基线阈值冻结（当前本机内存后端基线：BuildRequest10k ~8.1ms/op，ListItems 页100 ~0.65ms/op，SearchItems LIMIT50 ~0.69ms/op；混沌 attach 测试已进 CI，nightly 评测仍未进）。
