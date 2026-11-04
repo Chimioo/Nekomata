@@ -401,21 +401,57 @@ class _ChatPageState extends State<ChatPage> {
     _scrollDown();
   }
 
-  /// Resolves one @-mention against the MCP resource directory (exact URI
-  /// match); null when unknown so the mention stays verbatim.
-  Future<String?> _resolveMention(String uri) async {
-    final list = await widget.client.request('mcp/resource_list', {});
+  /// Resolves one @-mention: exact URI match first, then server-scoped
+  /// `server/name` (exact, then case-insensitive) and `server/` directory
+  /// listing. Unknown or failed lookups return null so the mention is left
+  /// in place and disclosed, never silently dropped.
+  Future<String?> _resolveMention(String token) async {
+    Map<String, dynamic> list;
+    try {
+      list = await widget.client.request('mcp/resource_list', {});
+    } catch (_) {
+      return null;
+    }
     final resources = (list['resources'] as List? ?? [])
-        .map((e) => (e as Map).cast<String, dynamic>());
+        .map((e) => (e as Map).cast<String, dynamic>())
+        .toList();
     for (final r in resources) {
-      if (r['uri']?.toString() == uri) {
-        final server = r['server']?.toString() ?? '';
-        if (server.isEmpty) return null;
-        final res = await widget.client.request('mcp/resource_read', {'server': server, 'uri': uri});
-        return res['text']?.toString();
+      if (r['uri']?.toString() == token) return _readResource(r);
+    }
+    final ref = parseMentionRef(token);
+    if (ref.uri != null || ref.server == null) return null;
+    final mine = resources.where((r) => r['server']?.toString() == ref.server).toList();
+    if (mine.isEmpty) return null;
+    if (ref.list) {
+      final lines = mine
+          .map((r) => '${r['name'] ?? r['uri']} — ${r['uri']}')
+          .toList()
+        ..sort();
+      return 'Resources on ${ref.server}:\n${lines.join('\n')}';
+    }
+    final name = ref.name;
+    if (name == null) return null;
+    for (final r in mine) {
+      if (r['name']?.toString() == name) return _readResource(r);
+    }
+    for (final r in mine) {
+      if ((r['name']?.toString() ?? '').toLowerCase() == name.toLowerCase()) {
+        return _readResource(r);
       }
     }
     return null;
+  }
+
+  Future<String?> _readResource(Map<String, dynamic> r) async {
+    final server = r['server']?.toString() ?? '';
+    final uri = r['uri']?.toString() ?? '';
+    if (server.isEmpty || uri.isEmpty) return null;
+    try {
+      final res = await widget.client.request('mcp/resource_read', {'server': server, 'uri': uri});
+      return res['text']?.toString();
+    } catch (_) {
+      return null;
+    }
   }
 
   void _showHelp() {

@@ -18,6 +18,24 @@ void main() {
       expect(extractMentions('(@ui://a)'), ['ui://a']);
     });
 
+    test('parseMentionRef forms', () {
+      final uri = parseMentionRef('ui://guide');
+      expect(uri.uri, 'ui://guide');
+      final named = parseMentionRef('docs/guide');
+      expect(named.server, 'docs');
+      expect(named.name, 'guide');
+      expect(named.list, isFalse);
+      final listing = parseMentionRef('docs/');
+      expect(listing.server, 'docs');
+      expect(listing.list, isTrue);
+      final bare = parseMentionRef('guide');
+      expect(bare.uri, 'guide');
+      final weird = parseMentionRef('/x');
+      expect(weird.uri, '/x');
+      final colon = parseMentionRef('a:b/c');
+      expect(colon.uri, 'a:b/c');
+    });
+
     test('no mentions', () {
       expect(extractMentions('plain text'), isEmpty);
       expect(extractMentions(''), isEmpty);

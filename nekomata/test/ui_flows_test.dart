@@ -340,5 +340,57 @@ void main() {
       expect(starts, hasLength(1));
       expect((starts.single['params'] as Map)['message'], 'a @nope b');
     });
+
+    testWidgets('@server/name resolves by resource name', (tester) async {
+      final fake = FakeNmpClient();
+      fake.handlers['mcp/resource_list'] = (_) => {
+            'resources': [
+              {'server': 'docs', 'uri': 'ui://guide', 'name': 'guide'},
+            ],
+          };
+      fake.handlers['mcp/resource_read'] = (p) {
+        expect(p['server'], 'docs');
+        expect(p['uri'], 'ui://guide');
+        return {'text': 'GUIDE BODY'};
+      };
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'read @docs/guide plz');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      expect(starts, hasLength(1));
+      final msg = (starts.single['params'] as Map)['message'] as String;
+      expect(msg, contains('GUIDE BODY'));
+      expect(msg, contains('@docs/guide'));
+    });
+
+    testWidgets('@server/ injects a directory listing', (tester) async {
+      final fake = FakeNmpClient();
+      fake.handlers['mcp/resource_list'] = (_) => {
+            'resources': [
+              {'server': 'docs', 'uri': 'ui://b', 'name': 'b'},
+              {'server': 'docs', 'uri': 'ui://a', 'name': 'a'},
+              {'server': 'other', 'uri': 'ui://z', 'name': 'z'},
+            ],
+          };
+      await tester.pumpWidget(MaterialApp(
+        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'what is in @docs/?');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      expect(starts, hasLength(1));
+      final msg = (starts.single['params'] as Map)['message'] as String;
+      expect(msg, contains('Resources on docs:'));
+      expect(msg, contains('ui://a'));
+      expect(msg, contains('ui://b'));
+      expect(msg.contains('ui://z'), isFalse);
+      expect(fake.requests.where((r) => r['method'] == 'mcp/resource_read'), isEmpty);
+    });
   });
 }
