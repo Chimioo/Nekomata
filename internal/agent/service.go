@@ -39,6 +39,9 @@ type Service struct {
 	Workspace          exec.WorkspaceSession
 	BlobDir            string
 	ProjectID          string
+	// OAuthDoer issues IdP HTTP calls for the MCP device/code flows
+	// (Plan 09 §6); nil uses http.DefaultClient.
+	OAuthDoer          mcp.HTTPDoer
 	ProjectRoot        string
 	Fingerprint        string
 	Trusted            bool
@@ -626,6 +629,130 @@ func (s *Service) MCPPromptGet(server, name, args string) (string, error) {
 		return "", errx.InvalidConfig("server and name are required")
 	}
 	return s.MCP.GetPrompt(context.Background(), server, name, args)
+}
+
+// MCPOAuthStart begins the device-code flow for an oauth server (Plan 09 §6):
+// the returned auth_url/fallback_code travel to the UI via the mcp/oauth
+// event, and the user completes authorization on any device.
+func (s *Service) MCPOAuthStart(server string) (map[string]any, error) {
+	if s.MCP == nil {
+		return nil, errx.InvalidConfig("mcp manager unavailable")
+	}
+	cfg, err := s.oauthConfig(server)
+	if err != nil {
+		return nil, err
+	}
+	dc, err := mcp.StartDeviceFlow(context.Background(), s.OAuthDoer, cfg)
+	if err != nil {
+		s.MCP.SetStatus(server, "failed")
+		return nil, err
+	}
+	now := time.Now().UTC().UnixMilli()
+	s.MCP.SetOAuthPending(&mcp.OAuthPending{
+		Server: server, DC: dc,
+		ExpiresAtMs: now + dc.ExpiresInSec*1000,
+		IntervalSec: dc.IntervalSec,
+	})
+	s.MCP.SetStatus(server, "auth_required")
+	out := map[string]any{
+		"server": server, "auth_url": dc.VerificationCompleteURI,
+		"fallback_code": dc.UserCode, "expires_in": dc.ExpiresInSec,
+	}
+	s.Broadcast("", "mcp/oauth", out)
+	return out, nil
+}
+
+// MCPOAuthCallback serves mcp/oauthCallback in two modes: with a code it
+// performs the authorization-code exchange; without one it performs a single
+// rate-limited device poll (the UI polls until authorized).
+func (s *Service) MCPOAuthCallback(server, code, _ string) (map[string]any, error) {
+	if s.MCP == nil {
+		return nil, errx.InvalidConfig("mcp manager unavailable")
+	}
+	cfg, err := s.oauthConfig(server)
+	if err != nil {
+		return nil, err
+	}
+	if code != "" {
+		tok, err := mcp.ExchangeCode(context.Background(), s.OAuthDoer, cfg, code, "")
+		if err != nil {
+			return nil, err
+		}
+		return s.finishOAuth(server, tok), nil
+	}
+	pend, ok := s.MCP.OAuthPending(server)
+	if !ok {
+		return nil, errx.NotFound("no pending authorization for " + server)
+	}
+	now := time.Now().UTC().UnixMilli()
+	if now > pend.ExpiresAtMs {
+		s.MCP.ClearOAuthPending(server)
+		s.MCP.SetStatus(server, "failed")
+		return nil, errx.InvalidConfig("device code expired; restart with mcp/oauth_start")
+	}
+	if now-pend.LastPollMs < pend.IntervalSec*1000 {
+		return map[string]any{
+			"server": server, "status": "pending",
+			"retry_after_ms": pend.IntervalSec*1000 - (now - pend.LastPollMs),
+		}, nil
+	}
+	tok, outcome, err := mcp.PollDeviceToken(context.Background(), s.OAuthDoer, cfg, pend.DC.DeviceCode)
+	switch outcome {
+	case mcp.PollSlowDown:
+		s.MCP.TouchOAuthPoll(server, 5, now)
+		return map[string]any{"server": server, "status": "slow_down"}, nil
+	case mcp.PollPending:
+		s.MCP.TouchOAuthPoll(server, 0, now)
+		return map[string]any{"server": server, "status": "pending"}, nil
+	case mcp.PollAuthorized:
+		return s.finishOAuth(server, tok), nil
+	default:
+		s.MCP.ClearOAuthPending(server)
+		s.MCP.SetStatus(server, "failed")
+		if err == nil {
+			err = errx.InvalidConfig("authorization failed")
+		}
+		return nil, err
+	}
+}
+
+// finishOAuth persists the token, wires the live header, clears the pending
+// flow and announces readiness.
+func (s *Service) finishOAuth(server string, tok mcp.Token) map[string]any {
+	if s.Secrets != nil {
+		if s.Secrets.Mem == nil {
+			s.Secrets.Mem = map[string]string{}
+		}
+		s.Secrets.Mem["mcp:"+server] = tok.AccessToken
+	}
+	scheme := tok.TokenType
+	if scheme == "" {
+		scheme = "Bearer"
+	}
+	_ = s.MCP.SetAuthHeader(server, scheme+" "+tok.AccessToken)
+	s.MCP.ClearOAuthPending(server)
+	s.MCP.SetStatus(server, "ready")
+	out := map[string]any{"server": server, "status": "complete"}
+	s.Broadcast("", "mcp/oauth", out)
+	return out
+}
+
+func (s *Service) oauthConfig(server string) (mcp.OAuthConfig, error) {
+	if server == "" {
+		return mcp.OAuthConfig{}, errx.InvalidConfig("server is required")
+	}
+	srv, ok := s.MCP.GetServer(server)
+	if !ok {
+		return mcp.OAuthConfig{}, errx.NotFound("mcp server not found: " + server)
+	}
+	if srv.Auth != "" && srv.Auth != "oauth" {
+		return mcp.OAuthConfig{}, errx.InvalidConfig("mcp server is not oauth: " + server)
+	}
+	return mcp.OAuthConfig{
+		ClientID: srv.OAuth.ClientID, Scopes: srv.OAuth.Scopes,
+		DeviceAuthURL: srv.OAuth.DeviceAuthURL, TokenURL: srv.OAuth.TokenURL,
+		AuthURL: srv.OAuth.AuthURL,
+	}, nil
 }
 
 // RefreshSkills swaps the catalog snapshot (hot reload at Turn boundaries).

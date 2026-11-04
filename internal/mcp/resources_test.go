@@ -105,6 +105,49 @@ func TestResourcesPromptsDirectoryAndEscape(t *testing.T) {
 	}
 }
 
+func TestManagerOAuthPendingAndHeader(t *testing.T) {
+	m := NewManager()
+	m.Add(Server{ID: "s", Transport: "http", Enabled: true, Status: "ready"}, nil)
+	if _, ok := m.OAuthPending("s"); ok {
+		t.Fatal("no pending flow initially")
+	}
+	now := int64(1700000000000)
+	m.SetOAuthPending(&OAuthPending{Server: "s", DC: DeviceCode{DeviceCode: "d", UserCode: "u"}, ExpiresAtMs: now + 600000, IntervalSec: 5})
+	got, ok := m.OAuthPending("s")
+	if !ok || got.DC.DeviceCode != "d" || got.IntervalSec != 5 {
+		t.Fatalf("pending: %+v %v", got, ok)
+	}
+	m.TouchOAuthPoll("s", 5, now+1000)
+	got, _ = m.OAuthPending("s")
+	if got.LastPollMs != now+1000 || got.IntervalSec != 10 {
+		t.Fatalf("poll touch: %+v", got)
+	}
+	m.ClearOAuthPending("s")
+	if _, ok := m.OAuthPending("s"); ok {
+		t.Fatal("cleared flow must be gone")
+	}
+	if err := m.SetAuthHeader("s", "Bearer tok"); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := m.GetServer("s")
+	if srv.Headers["Authorization"] != "Bearer tok" {
+		t.Fatalf("stored headers: %+v", srv.Headers)
+	}
+	if err := m.SetAuthHeader("nope", "x"); err == nil {
+		t.Fatal("unknown server must error")
+	}
+	// Live HTTP clients pick the header up without reconnect.
+	live := &HTTPClient{URL: "http://x", Headers: map[string]string{}}
+	m2 := NewManager()
+	m2.Add(Server{ID: "h", Transport: "http", Enabled: true, Status: "ready"}, live)
+	if err := m2.SetAuthHeader("h", "Bearer live"); err != nil {
+		t.Fatal(err)
+	}
+	if live.Headers["Authorization"] != "Bearer live" {
+		t.Fatalf("live headers: %+v", live.Headers)
+	}
+}
+
 func TestIsAppResourceEdges(t *testing.T) {
 	cases := []struct {
 		uri, mime string

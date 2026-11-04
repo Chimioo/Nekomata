@@ -139,6 +139,9 @@
     "mcp/list": {
       "scope": "observe"
     },
+    "mcp/oauth_start": {
+      "scope": "admin"
+    },
     "mcp/prompt_get": {
       "scope": "observe"
     },

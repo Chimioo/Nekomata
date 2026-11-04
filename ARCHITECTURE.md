@@ -68,7 +68,7 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 06 Agent | 完成 | 多 step、Hook、审批、steer/interrupt、错误重试、事件、记账 |
 | 07 Tool | 完成 | 内置工具集 + MCP 命名空间 + 沙箱执行；超 12k token 分阶段加载（tool_search/tool_expand） |
 | 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 + 价表计费与窗口覆盖（pricing.toml→cost_micro/unpriced/context_window） |
-| 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）+ Apps 沙箱事件面（`mcp/app` 事件 + `mcp/app_call` 管理通道）；OAuth 与 UI 渲染为后续增量 |
+| 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）+ Apps 沙箱事件面（`mcp/app` 事件 + `mcp/app_call` 管理通道）+ OAuth 设备码/授权码核心流程与价表；UI 渲染为后续增量 |
 | 10 Skill | 完成 | 发现/解析/预算/热加载；`skill_used` 由 read 标记并汇入压缩 `skills_used` |
 | 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |
 | 12 Memory | 完成 | 三层隔离、写模式、去重、注入、衰减、离线整理（opt-in 批量去重+归档）、NMP 读写 |
@@ -142,7 +142,7 @@ model = "deepseek-chat"
 
 - Noise IK/XX E2E 与 Relay 密钥不可见：Relay 目前转发不透明帧但未加密（M6）。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
-- MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP；OAuth 与 UI 沙箱 WebView 渲染为后续增量）。
+- MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码核心流程已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询，token 进 secret store 并接线实时 header）；OAuth UI 渲染（沙箱 WebView/系统浏览器）与 token 刷新为后续增量。
 - 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus、nightly 评测未进 CI；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
 - Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
   产物不提交仓库。
@@ -154,6 +154,6 @@ model = "deepseek-chat"
 
 1. M6 Noise E2E + Relay 出站 UI 侧接入。
 2. M5 Android 前台 Service/私有目录/Keystore 代管。
-3. MCP Apps OAuth 流程与 UI 侧 @/斜杠交互及沙箱 WebView 渲染。
+3. MCP OAuth UI 渲染/系统浏览器打开、token 刷新与 UI 侧 @/斜杠交互及沙箱 WebView 渲染。
 4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。
 5. 性能基线阈值冻结（当前本机内存后端基线：BuildRequest10k ~8.1ms/op，ListItems 页100 ~0.65ms/op，SearchItems LIMIT50 ~0.69ms/op；混沌 attach 测试已进 CI，nightly 评测仍未进）。

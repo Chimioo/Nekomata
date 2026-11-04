@@ -54,6 +54,10 @@ type AdvancedCore interface {
 	// MCPAppCall routes one sandbox page tool call into the owning server
 	// (Plan 09 §5 page → Core → MCP → page round trip).
 	MCPAppCall(server, callID, tool, args string) (map[string]any, error)
+	// MCPOAuthStart begins the device-code flow; MCPOAuthCallback exchanges
+	// an auth code or performs one rate-limited device poll (Plan 09 §6).
+	MCPOAuthStart(server string) (map[string]any, error)
+	MCPOAuthCallback(server, code, state string) (map[string]any, error)
 	// MCP resource/prompt surface (Plan 09 §4). Lists return all entries
 	// (optionally filtered by server); reads render untrusted text escaped.
 	MCPResourceList(server string) []map[string]any

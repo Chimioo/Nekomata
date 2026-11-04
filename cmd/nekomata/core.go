@@ -216,8 +216,13 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 			ID: name, Transport: mc.Transport, URL: mc.URL, Command: mc.Command,
 			Args: mc.Args, Env: mc.Env, CWD: mc.CWD, Headers: mc.Headers,
 			StartupTimeout: mc.StartupTimeout, ToolTimeout: mc.ToolTimeout,
-			Approval: mc.Approval, Enabled: mc.Enabled,
+			Approval: mc.Approval, Enabled: mc.Enabled, Auth: mc.Auth,
 			ToolsAllow: mc.Tools.Allow, ToolsDeny: mc.Tools.Deny,
+			OAuth: mcp.OAuthConfig{
+				ClientID: mc.OAuth.ClientID, Scopes: mc.OAuth.Scopes,
+				DeviceAuthURL: mc.OAuth.DeviceURL, TokenURL: mc.OAuth.TokenURL,
+				AuthURL: mc.OAuth.AuthURL,
+			},
 		}
 		mcpMgr.Add(srv, nil)
 	}

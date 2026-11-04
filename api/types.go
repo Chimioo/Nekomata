@@ -173,6 +173,7 @@ var MethodWhitelist = []string{
 	"mcp/list",
 	"mcp/call",
 	"mcp/app_call",
+	"mcp/oauth_start",
 	"mcp/resource_list",
 	"mcp/resource_read",
 	"mcp/prompt_list",

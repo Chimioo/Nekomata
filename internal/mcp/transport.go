@@ -337,6 +337,17 @@ func (c *HTTPClient) doer() *http.Client {
 	return http.DefaultClient
 }
 
+// SetAuthHeader replaces the Authorization header on live requests
+// (OAuth token install without reconnect, Plan 09 §6).
+func (c *HTTPClient) SetAuthHeader(value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Headers == nil {
+		c.Headers = map[string]string{}
+	}
+	c.Headers["Authorization"] = value
+}
+
 func (c *HTTPClient) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")

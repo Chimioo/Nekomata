@@ -509,6 +509,24 @@ func (s *Server) dispatchInner(ctx context.Context, connID string, req api.Reque
 			return nil, toRPC(err)
 		}
 		return map[string]any{"ok": true}, nil
+	case "mcp/oauth_start":
+		if !adv {
+			return unsupported()
+		}
+		res, err := ac.MCPOAuthStart(pstr(p, "server"))
+		if err != nil {
+			return nil, toRPC(err)
+		}
+		return res, nil
+	case "mcp/oauthCallback":
+		if !adv {
+			return unsupported()
+		}
+		res, err := ac.MCPOAuthCallback(pstr(p, "server"), pstr(p, "code"), pstr(p, "state"))
+		if err != nil {
+			return nil, toRPC(err)
+		}
+		return res, nil
 	case "mcp/app_call":
 		if !adv {
 			return unsupported()

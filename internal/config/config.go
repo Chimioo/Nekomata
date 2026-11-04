@@ -127,8 +127,18 @@ type MCPServer struct {
 	Tools          MCPTools          `json:"tools" toml:"tools"`
 	Approval       string            `json:"approval" toml:"approval"` // ask|always_allow
 	Auth           string            `json:"auth" toml:"auth"`         // none|bearer|oauth
+	OAuth          MCPOAuth          `json:"oauth" toml:"oauth"`
 	RunOn          string            `json:"run_on" toml:"run_on"`     // core|executor:ID
 	Scope          string            `json:"scope" toml:"scope"`       // global|project
+}
+
+// MCPOAuth is the IdP wiring for auth == "oauth" (Plan 09 §6).
+type MCPOAuth struct {
+	ClientID  string   `json:"client_id" toml:"client_id"`
+	DeviceURL string   `json:"device_url" toml:"device_url"`
+	TokenURL  string   `json:"token_url" toml:"token_url"`
+	AuthURL   string   `json:"auth_url" toml:"auth_url"`
+	Scopes    []string `json:"scopes" toml:"scopes"`
 }
 
 type MCPTools struct {
@@ -507,6 +517,21 @@ func mergeMCPServer(a, b MCPServer) MCPServer {
 	if b.Auth != "" {
 		out.Auth = b.Auth
 	}
+	if b.OAuth.ClientID != "" {
+		out.OAuth.ClientID = b.OAuth.ClientID
+	}
+	if b.OAuth.DeviceURL != "" {
+		out.OAuth.DeviceURL = b.OAuth.DeviceURL
+	}
+	if b.OAuth.TokenURL != "" {
+		out.OAuth.TokenURL = b.OAuth.TokenURL
+	}
+	if b.OAuth.AuthURL != "" {
+		out.OAuth.AuthURL = b.OAuth.AuthURL
+	}
+	if b.OAuth.Scopes != nil {
+		out.OAuth.Scopes = b.OAuth.Scopes
+	}
 	if b.RunOn != "" {
 		out.RunOn = b.RunOn
 	}
@@ -662,6 +687,19 @@ func Validate(c Config) error {
 		}
 		if m.Approval != "" && m.Approval != "ask" && m.Approval != "always_allow" {
 			return errx.InvalidConfig(fmt.Sprintf("mcp %s: invalid approval %q", name, m.Approval))
+		}
+		switch m.Auth {
+		case "", "none", "bearer", "oauth":
+		default:
+			return errx.InvalidConfig(fmt.Sprintf("mcp %s: invalid auth %q", name, m.Auth))
+		}
+		if m.Auth == "oauth" {
+			if m.Transport == "stdio" {
+				return errx.InvalidConfig(fmt.Sprintf("mcp %s: oauth requires http transport", name))
+			}
+			if m.OAuth.ClientID == "" || m.OAuth.TokenURL == "" {
+				return errx.InvalidConfig(fmt.Sprintf("mcp %s: oauth requires oauth.client_id and oauth.token_url", name))
+			}
 		}
 	}
 	if c.Memory.TopK < 0 || c.Memory.TopK > 20 {

@@ -276,6 +276,15 @@ func applyMCP(mm map[string]any, c *Config) {
 				s.Tools.Deny = v
 			}
 		}
+		if om, ok := asMap(sub["oauth"]); ok {
+			applyStringField(om, "client_id", &s.OAuth.ClientID)
+			applyStringField(om, "device_url", &s.OAuth.DeviceURL)
+			applyStringField(om, "token_url", &s.OAuth.TokenURL)
+			applyStringField(om, "auth_url", &s.OAuth.AuthURL)
+			if v, ok := asStrings(om["scopes"]); ok {
+				s.OAuth.Scopes = v
+			}
+		}
 		c.MCP.Servers[name] = s
 	}
 }

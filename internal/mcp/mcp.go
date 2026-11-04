@@ -30,6 +30,10 @@ type Server struct {
 	ToolsDeny      []string
 	Enabled        bool
 	Status         string // disabled|starting|ready|auth_required|failed
+	// Auth selects none|bearer|oauth (Plan 09 §2); OAuth carries the IdP
+	// wiring for auth == "oauth" (Plan 09 §6, from [mcp.servers.<id>.oauth]).
+	Auth           string
+	OAuth          OAuthConfig
 	toolCache      []ToolDef
 	resourceCache []ResourceDef
 	promptCache   []PromptDef
@@ -113,10 +117,20 @@ type Manager struct {
 	servers    map[string]*Server
 	clients    map[string]Client
 	generation int64 // bumped when any directory changes (new-Turn snapshot)
+	pending    map[string]*OAuthPending
+}
+
+// OAuthPending is one in-flight device authorization (Plan 09 §6).
+type OAuthPending struct {
+	Server      string
+	DC          DeviceCode
+	ExpiresAtMs int64
+	LastPollMs  int64
+	IntervalSec int64
 }
 
 func NewManager() *Manager {
-	return &Manager{servers: map[string]*Server{}, clients: map[string]Client{}}
+	return &Manager{servers: map[string]*Server{}, clients: map[string]Client{}, pending: map[string]*OAuthPending{}}
 }
 
 func (m *Manager) Add(s Server, c Client) {
@@ -538,6 +552,17 @@ func (m *Manager) Servers() []map[string]any {
 	return out
 }
 
+// GetServer returns a copy of one server's config (OAuth wiring included).
+func (m *Manager) GetServer(id string) (Server, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.servers[id]
+	if !ok {
+		return Server{}, false
+	}
+	return *s, true
+}
+
 // GetDriver returns the client for a server (restart/test bridges).
 func (m *Manager) GetDriver(id string) (Client, bool) {
 	m.mu.Lock()
@@ -575,6 +600,66 @@ func (m *Manager) Restart(id string) error {
 	delete(m.clients, id)
 	m.generation++
 	return nil
+}
+
+// SetAuthHeader installs a bearer token for a server: future clients inherit
+// it via the stored headers and a live HTTP client is updated in place.
+// Stdio servers have no HTTP transport and only keep the stored value.
+func (m *Manager) SetAuthHeader(server, value string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.servers[server]
+	if !ok {
+		return fmt.Errorf("mcp server not found: %s", server)
+	}
+	if s.Headers == nil {
+		s.Headers = map[string]string{}
+	}
+	s.Headers["Authorization"] = value
+	if hc, ok := m.clients[server].(*HTTPClient); ok && hc != nil {
+		hc.SetAuthHeader(value)
+	}
+	return nil
+}
+
+// SetOAuthPending records an in-flight device authorization.
+func (m *Manager) SetOAuthPending(p *OAuthPending) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending == nil {
+		m.pending = map[string]*OAuthPending{}
+	}
+	cp := *p
+	m.pending[p.Server] = &cp
+}
+
+// OAuthPending returns a copy of the in-flight authorization, if any.
+func (m *Manager) OAuthPending(server string) (OAuthPending, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.pending[server]
+	if !ok {
+		return OAuthPending{}, false
+	}
+	return *p, true
+}
+
+// TouchOAuthPoll records a poll attempt, optionally backing the interval off
+// (RFC 8628 slow_down adds 5s).
+func (m *Manager) TouchOAuthPoll(server string, extraIntervalSec int64, nowMs int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.pending[server]; ok {
+		p.LastPollMs = nowMs
+		p.IntervalSec += extraIntervalSec
+	}
+}
+
+// ClearOAuthPending drops the in-flight authorization (terminal states).
+func (m *Manager) ClearOAuthPending(server string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.pending, server)
 }
 
 // Call invokes one namespaced MCP tool with fragment-safe output (Plan 09 §7).
