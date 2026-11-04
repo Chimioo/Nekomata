@@ -140,19 +140,19 @@ model = "deepseek-chat"
 
 ## 6. 已知边界 / 后续增量
 
-- Noise IK/XX E2E：握手与传输原语已落地（`internal/noise`，纯 stdlib 的 XX/IK + 25519/AESGCM/SHA256，relay 隧道证明其只见密文）；网关/传输层握手接线与 UI 侧接入为后续增量。
+- Noise IK/XX E2E：握手与传输原语 + Noise 承载接线已落地（`internal/noise` 纯 stdlib 实现 + `transport.NoiseConn` base64 成帧兼容既有行定界承载 + relay 隧道证明中继只见密文）；网关 ServeConn 接入与 UI 侧接入为后续增量。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
 - MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/轮换/自动刷新/启动恢复已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换 + 调用前懒刷新 + 启动时重建 headers/过期；token 三元组进 secret store，吊销清库；失败保旧 token）；UI 侧沙箱合约已落地（事件 allow-list 校验 + 违规警告卡）；原生 WebView 沙箱渲染与系统浏览器跳转为后续增量。
 - 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测框架已落地（离线 Fake 基线 + env 驱动 live 接入，缺配置自动 skip）；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
 - Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
   产物不提交仓库。
 - skill_used 自动标记与 tool_budget 分阶段加载（tool_search/tool_expand）已落地；离线记忆整理仍为 P2。
-- M6 Noise E2E 阻塞说明：需新增 `flynn/noise` 等第三方依赖，当前离线 `.gomodcache` 无此包，故先落地同优先级的 P2 工具分阶段加载与离线记忆整理；Noise 待在线环境引入依赖后实施。
+- M6 说明：原定的 `flynn/noise` 第三方依赖已不再需要（`internal/noise` 纯 stdlib 自研实现并经 relay 隧道验证）；剩余为网关/传输层握手接线与 UI 侧接入。
 - 内存后端 `ListMemories` 空 scope 通配语义已与 SQLite 对齐（离线整理全量枚举依赖此语义）。
 
 ## 7. 下一步优先级
 
-1. M6 Noise E2E：网关/传输层握手接线 + Relay 出站 UI 侧接入（原语已落地）。
+1. M6 Noise E2E：网关 ServeConn 接入 + Relay 出站 UI 侧接入（原语与承载已落地）。
 2. M5 Android 前台 Service/私有目录/Keystore 代管（manifest 加固与 doctor 预检已落地）。
 3. MCP OAuth token 自动刷新、原生 WebView 沙箱渲染。
 4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。
