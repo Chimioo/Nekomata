@@ -16,7 +16,9 @@ type SkillEntry struct {
 
 // SetSkills replaces the catalog snapshot (next Turn takes effect).
 func (e *engine) SetSkills(skills []SkillEntry) {
-	e.skills = skills
+	e.skillsMu.Lock()
+	e.skills = append([]SkillEntry(nil), skills...)
+	e.skillsMu.Unlock()
 }
 
 // renderSkillCatalog builds the skill_catalog fragment (Plan 05 S6 order:

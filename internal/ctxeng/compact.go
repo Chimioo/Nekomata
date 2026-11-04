@@ -15,9 +15,23 @@ type CompactOptions struct {
 	WindowTokens   int
 	Threshold      float64
 	ReserveOutput  int
+	KeepTurns      int
+	KeepFracMax    float64
 	L1ArchiveBytes int
 	// Summarizer produces the L2 summary; nil disables L2 (L1-only mode).
 	Summarizer func(ctx context.Context, input string) (summary string, notes []string, err error)
+	// SummarizerWithCandidates additionally returns memory candidates
+	// (Plan 05 §5.4); takes precedence over Summarizer when set.
+	SummarizerWithCandidates func(ctx context.Context, input string) (summary string, notes []string, candidates []MemoryCandidate, skills []string, err error)
+	// CandidateSink persists candidates (memory write_mode rules live upstream).
+	CandidateSink func(threadID string, candidates []MemoryCandidate)
+}
+
+// MemoryCandidate is one L2-proposed memory entry.
+type MemoryCandidate struct {
+	Scope   string `json:"scope"`
+	Kind    string `json:"kind"`
+	Content string `json:"content"`
 }
 
 func (o CompactOptions) withDefaults() CompactOptions {
@@ -29,6 +43,12 @@ func (o CompactOptions) withDefaults() CompactOptions {
 	}
 	if o.ReserveOutput <= 0 {
 		o.ReserveOutput = 4096
+	}
+	if o.KeepTurns <= 0 {
+		o.KeepTurns = 1
+	}
+	if o.KeepFracMax <= 0 {
+		o.KeepFracMax = 0.2
 	}
 	if o.L1ArchiveBytes <= 0 {
 		o.L1ArchiveBytes = 8192
@@ -77,8 +97,8 @@ func (e *engine) compact(threadID, focus string, opts CompactOptions) (domain.It
 		return domain.Item{}, err
 	}
 	// Never cut through a tool_call/tool_result pair: back the cut point
-	// to the nearest turn boundary (items sharing a TurnID stay together).
-	cut := pickCutPoint(items)
+	// to the nearest turn boundary, keeping the last KeepTurns turns.
+	cut := pickCutPoint(items, opts.KeepTurns)
 	if cut < 0 {
 		// Nothing compactable (empty thread or single in-flight turn).
 		return domain.Item{}, fmt.Errorf("compact: nothing to cover")
@@ -86,7 +106,8 @@ func (e *engine) compact(threadID, focus string, opts CompactOptions) (domain.It
 	from := items[0].Seq
 	to := items[cut].Seq
 
-	// L1: archive oversized tool_result bodies to blobs first.
+	// L1: archive oversized tool_result bodies to blobs first (stub remains
+	// visible as an l1only compaction item).
 	tokensBefore := estimateItems(items)
 	if err := e.archiveLargeResults(ctx, threadID, items, opts.L1ArchiveBytes); err != nil {
 		return domain.Item{}, err
@@ -95,37 +116,88 @@ func (e *engine) compact(threadID, focus string, opts CompactOptions) (domain.It
 	variant := "l1only"
 	summary := ""
 	var notes []string
-	if opts.Summarizer != nil && focus != "__l1only__" {
+	var candidates []MemoryCandidate
+	var proposedSkills []string
+	if focus != "__l1only__" {
 		input := buildSummaryInput(items[:cut+1])
 		if focus != "" {
 			input = "Focus: " + focus + "\n\n" + input
 		}
-		s, n, serr := opts.Summarizer(ctx, input)
-		if serr != nil {
-			// Degrade: L1-only item stays revertible + notice seed for the operator.
-			summary = ""
-			variant = "l1only"
-			_ = notes
-		} else {
-			summary = s
-			notes = n
-			variant = "full"
+		// Plan 05 §5.4: SummarizerWithCandidates takes precedence over the
+		// plain Summarizer; candidates flow to CandidateSink (persistence
+		// honors memory write_mode upstream in cmd/nekomata/core.go).
+		switch {
+		case opts.SummarizerWithCandidates != nil:
+			s, n, cands, skills, serr := opts.SummarizerWithCandidates(ctx, input)
+			if serr != nil {
+				// Degrade: L1-only item stays revertible + notice seed for the operator.
+				summary = ""
+				variant = "l1only"
+				_ = notes
+			} else {
+				summary = s
+				notes = n
+				candidates = cands
+				variant = "full"
+				if len(skills) > 0 {
+					// LLM-proposed skills_used merges with item-derived names below.
+					proposedSkills = skills
+				}
+			}
+		case opts.Summarizer != nil:
+			s, n, serr := opts.Summarizer(ctx, input)
+			if serr != nil {
+				// Degrade: L1-only item stays revertible + notice seed for the operator.
+				summary = ""
+				variant = "l1only"
+				_ = notes
+			} else {
+				summary = s
+				notes = n
+				variant = "full"
+			}
 		}
+	}
+	if len(candidates) > 0 && opts.CandidateSink != nil && variant == "full" {
+		opts.CandidateSink(threadID, candidates)
 	}
 
 	now := time.Now().UTC().UnixMilli()
 	payload := map[string]any{
-		"summary": summary,
-		"covers":  []int64{from, to},
-		"anchor_seq": to,
+		"summary":       summary,
+		"covers":        []int64{from, to},
+		"anchor_seq":    to,
 		"tokens_before": tokensBefore,
 		"tokens_after":  estimateItems(items[cut+1:]),
-		"model":   "compaction",
-		"variant": variant,
-		"reverted": false,
+		"model":         "compaction",
+		"variant":       variant,
+		"reverted":      false,
 	}
 	if len(notes) > 0 {
 		payload["session_notes"] = notes
+	}
+	if len(candidates) > 0 && variant == "full" {
+		payload["memory_candidate_count"] = len(candidates)
+	}
+	// Plan 10 §5: skill_used items in the covered range feed the L2
+	// `skills_used` source (UI label + future summary input), merged with
+	// LLM-proposed skills_used (Plan 05 §5.4), first-seen order.
+	{
+		merged := collectSkillsUsed(items[:cut+1])
+		seen := map[string]bool{}
+		for _, s := range merged {
+			seen[s] = true
+		}
+		for _, s := range proposedSkills {
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			merged = append(merged, s)
+		}
+		if len(merged) > 0 {
+			payload["skills_used"] = merged
+		}
 	}
 	if variant == "l1only" {
 		payload["reason"] = "llm_failed_or_unconfigured"
@@ -136,8 +208,8 @@ func (e *engine) compact(threadID, focus string, opts CompactOptions) (domain.It
 		ID: string(domain.NewID()), ThreadID: threadID,
 		Kind: domain.KindCompaction, Origin: domain.OriginCompaction,
 		ModelRole: domain.RoleUser,
-		Vis: int(domain.VisModel | domain.VisUI),
-		Status: "completed",
+		Vis:       int(domain.VisModel | domain.VisUI),
+		Status:    "completed",
 		AnchorSeq: &anchor, AnchorAfter: after,
 		Payload: payload, CreatedAt: now,
 	}
@@ -151,7 +223,8 @@ func (e *engine) compact(threadID, focus string, opts CompactOptions) (domain.It
 	return saved, nil
 }
 
-// archiveLargeResults writes oversized tool_result bodies to blobs (L1, Plan 05 S5.3).
+// archiveLargeResults writes oversized tool_result bodies to blobs and leaves
+// an l1only compaction stub in the log (Plan 05 §5.3). History is never edited.
 func (e *engine) archiveLargeResults(ctx context.Context, threadID string, items []domain.Item, limit int) error {
 	for _, it := range items {
 		if it.Kind != domain.KindToolResult || it.SupersededBy != nil {
@@ -169,29 +242,61 @@ func (e *engine) archiveLargeResults(ctx context.Context, threadID string, items
 		if err := e.st.BlobRef(ctx, key, 1); err != nil {
 			return err
 		}
+		callID, _ := it.Payload["call_id"].(string)
+		anchor := it.Seq
+		stub := fmt.Sprintf("[tool result archived: call_id=%s, %d bytes, blob:%s]", callID, len(text), key)
+		l1 := domain.Item{
+			ID: string(domain.NewID()), ThreadID: threadID, TurnID: it.TurnID,
+			Kind: domain.KindCompaction, Origin: domain.OriginCompaction, ModelRole: domain.RoleUser,
+			Vis: int(domain.VisModel | domain.VisUI), Status: "completed",
+			AnchorSeq: &anchor, AnchorAfter: true,
+			Payload: map[string]any{
+				"summary": stub, "covers": []int64{it.Seq, it.Seq}, "anchor_seq": it.Seq,
+				"tokens_before": EstimateTokens(text), "tokens_after": EstimateTokens(stub),
+				"model": "l1", "template_ver": 1, "variant": "l1only", "reverted": false,
+				"reason": "l1_archive", "blob": key,
+			},
+			CreatedAt: time.Now().UTC().UnixMilli(),
+		}
+		saved, err := e.st.AppendItem(ctx, l1)
+		if err != nil {
+			return err
+		}
+		if err := e.st.MarkSuperseded(ctx, threadID, it.Seq, it.Seq, saved.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// pickCutPoint returns the last index fully before the trailing turn group,
-// keeping items with the same non-nil TurnID together with the tail.
-func pickCutPoint(items []domain.Item) int {
+// pickCutPoint returns the last index fully before the trailing keepTurns
+// turn groups, keeping items with the same non-nil TurnID together.
+func pickCutPoint(items []domain.Item, keepTurns int) int {
 	if len(items) == 0 {
 		return -1
 	}
-	// Identify the trailing turn group.
-	tailTurn := items[len(items)-1].TurnID
-	start := len(items) - 1
-	if tailTurn != nil {
-		for start > 0 && items[start-1].TurnID != nil && *items[start-1].TurnID == *tailTurn {
-			start--
-		}
-	} else {
-		start = len(items) - 1
+	if keepTurns <= 0 {
+		keepTurns = 1
 	}
-	cut := start - 1
-	// Skip trailing notices/stats-only tails? Keep simple: cut must be >= 0.
-	return cut
+	// Walk backward, counting distinct turn boundaries.
+	seen := map[string]bool{}
+	start := len(items)
+	for i := len(items) - 1; i >= 0; i-- {
+		tid := ""
+		if items[i].TurnID != nil {
+			tid = *items[i].TurnID
+		} else {
+			tid = "seq:" + fmt.Sprint(items[i].Seq)
+		}
+		if !seen[tid] {
+			if len(seen) == keepTurns {
+				break
+			}
+			seen[tid] = true
+		}
+		start = i
+	}
+	return start - 1
 }
 
 func estimateItems(items []domain.Item) int {
@@ -218,6 +323,25 @@ func buildSummaryInput(items []domain.Item) string {
 		if len(out) > 60000 {
 			break
 		}
+	}
+	return out
+}
+
+// collectSkillsUsed aggregates distinct skill names from skill_used items in
+// the covered range (Plan 10 §5). Order is first-seen for stable golden output.
+func collectSkillsUsed(items []domain.Item) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, it := range items {
+		if it.Kind != domain.KindSkillUsed {
+			continue
+		}
+		name, _ := it.Payload["skill"].(string)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
 	}
 	return out
 }

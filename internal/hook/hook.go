@@ -49,11 +49,11 @@ type Decision struct {
 
 // RunReport is one hook execution record (feeds hook_run Item).
 type RunReport struct {
-	Hook     string
-	Event    string
-	ExitCode int
+	Hook      string
+	Event     string
+	ExitCode  int
 	LatencyMs int64
-	Decision Decision
+	Decision  Decision
 }
 
 // Builtin registry (Plan 11 S2: secret scan, gofmt, ...).
@@ -252,13 +252,19 @@ func (e *Engine) execOne(ctx context.Context, h Hook, event string, payload map[
 		}
 		bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		type bout struct { d Decision; err error }
+		type bout struct {
+			d   Decision
+			err error
+		}
 		bch := make(chan bout, 1)
 		go func() { d, err := fn(bctx, event, payload); bch <- bout{d, err} }()
 		select {
 		case r := <-bch:
 			rep.LatencyMs = time.Since(t0).Milliseconds()
-			if r.err != nil { rep.ExitCode = 1; return rep, r.err }
+			if r.err != nil {
+				rep.ExitCode = 1
+				return rep, r.err
+			}
 			rep.Decision = r.d
 			return rep, nil
 		case <-bctx.Done():

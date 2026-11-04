@@ -45,6 +45,14 @@ func TestHelperMCPServer(t *testing.T) {
 			}
 			_ = json.Unmarshal(req.Params, &p)
 			result = map[string]any{"text": "called:" + p.Name}
+		case "resources/list":
+			result = map[string]any{"resources": []ResourceDef{{URI: "ui://app", Name: "app", MIME: "text/html"}}}
+		case "resources/read":
+			result = map[string]any{"text": "res-body"}
+		case "prompts/list":
+			result = map[string]any{"prompts": []PromptDef{{Name: "review"}}}
+		case "prompts/get":
+			result = map[string]any{"text": "prompt-body"}
 		}
 		rb, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		rb = append(rb, 10)
@@ -80,6 +88,29 @@ func TestStdioListAndCall(t *testing.T) {
 	out, err := c.CallTool(ctx, "echo", "{}")
 	if err != nil || out != "called:echo" {
 		t.Fatalf("call: %q %v", out, err)
+	}
+}
+
+func TestStdioResourcesAndPrompts(t *testing.T) {
+	c := startHelper(t)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rl, err := c.ListResources(ctx)
+	if err != nil || len(rl) != 1 || rl[0].URI != "ui://app" {
+		t.Fatalf("resources/list: %+v %v", rl, err)
+	}
+	body, err := c.ReadResource(ctx, "ui://app")
+	if err != nil || body != "res-body" {
+		t.Fatalf("resources/read: %q %v", body, err)
+	}
+	pl, err := c.ListPrompts(ctx)
+	if err != nil || len(pl) != 1 || pl[0].Name != "review" {
+		t.Fatalf("prompts/list: %+v %v", pl, err)
+	}
+	pt, err := c.GetPrompt(ctx, "review", "{}")
+	if err != nil || pt != "prompt-body" {
+		t.Fatalf("prompts/get: %q %v", pt, err)
 	}
 }
 

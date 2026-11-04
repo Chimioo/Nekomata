@@ -1,20 +1,23 @@
 package obs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
 
 var (
-	pemRe   = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
-	secretK = regexp.MustCompile(`(?i)(api[_-]?key|token|secret|passwd|password|auth|bearer)\s*[:=]\s*([^\s",;]+)`)
-	highEnt = regexp.MustCompile(`\b[A-Za-z0-9_\-+/=]{32,}\b`)
+	pemRe    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
+	secretK  = regexp.MustCompile(`(?i)(api[_-]?key|token|secret|passwd|password|auth|bearer)\s*[:=]\s*([^\s",;]+)`)
+	highEnt  = regexp.MustCompile(`\b[A-Za-z0-9_\-+/=]{32,}\b`)
 	bearerRe = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9_\-.~+/=]{8,}`)
 )
 
@@ -95,13 +98,88 @@ func (a *Audit) Append(rec map[string]any) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
+// RequestSnapshot is one redacted provider request record (Plan 08 §5).
+type RequestSnapshot struct {
+	ThreadID    string         `json:"thread_id"`
+	TurnID      string         `json:"turn_id"`
+	Provider    string         `json:"provider"`
+	Model       string         `json:"model"`
+	ReqHash     string         `json:"req_hash"`
+	RedactedReq string         `json:"redacted_req"`
+	RespHead    string         `json:"resp_head"`
+	Usage       map[string]any `json:"usage,omitempty"`
+	LatencyMs   int64          `json:"latency_ms"`
+	At          int64          `json:"at"`
+	Unpriced    bool           `json:"unpriced,omitempty"`
+}
+
+// Inspector keeps the last N redacted request snapshots with a TTL.
+type Inspector struct {
+	mu    sync.Mutex
+	Max   int
+	TTL   time.Duration
+	items []RequestSnapshot
+}
+
+func NewInspector(max int, ttl time.Duration) *Inspector {
+	if max <= 0 {
+		max = 20
+	}
+	return &Inspector{Max: max, TTL: ttl}
+}
+
+func (i *Inspector) Add(s RequestSnapshot) {
+	if s.At == 0 {
+		s.At = time.Now().UTC().UnixMilli()
+	}
+	s.RedactedReq = Redact(s.RedactedReq)
+	s.RespHead = Redact(s.RespHead)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.items = append(i.items, s)
+	i.pruneLocked()
+	if len(i.items) > i.Max {
+		i.items = i.items[len(i.items)-i.Max:]
+	}
+}
+
+func (i *Inspector) pruneLocked() {
+	if i.TTL <= 0 {
+		return
+	}
+	cut := time.Now().Add(-i.TTL).UnixMilli()
+	kept := i.items[:0]
+	for _, s := range i.items {
+		if s.At >= cut {
+			kept = append(kept, s)
+		}
+	}
+	i.items = kept
+}
+
+// List returns snapshots for a thread ("" = all), newest last.
+func (i *Inspector) List(threadID string) []RequestSnapshot {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.pruneLocked()
+	var out []RequestSnapshot
+	for _, s := range i.items {
+		if threadID == "" || s.ThreadID == threadID {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // DoctorCheck is one doctor(1) result (Plan 15 S1/16).
 type DoctorCheck struct {
 	Name   string `json:"name"`
-	Status string `json:"status"`
+	Status string `json:"status"` // ok|warn|fail
 	Detail string `json:"detail"`
 }
 
+// Doctor runs local self-checks. Exit-code mapping is handled by the CLI:
+// any fail -> 2, else any warn -> 1, else 0.
 func Doctor() []DoctorCheck {
 	var out []DoctorCheck
 	tmp := os.TempDir()
@@ -113,10 +191,43 @@ func Doctor() []DoctorCheck {
 		_ = os.Remove(f.Name())
 		out = append(out, DoctorCheck{"writable", "ok", truncate(tmp, 200)})
 	}
-	var mem string
-	out = append(out, DoctorCheck{"sandbox", "warn", fmt.Sprintf("capability=none sandbox=%s", mem)})
+	if free, err := freeBytes(tmp); err == nil {
+		switch {
+		case free < 100*1024*1024:
+			out = append(out, DoctorCheck{"disk", "fail", fmt.Sprintf("%d MB free", free/1024/1024)})
+		case free < 1024*1024*1024:
+			out = append(out, DoctorCheck{"disk", "warn", fmt.Sprintf("%d MB free", free/1024/1024)})
+		default:
+			out = append(out, DoctorCheck{"disk", "ok", fmt.Sprintf("%d MB free", free/1024/1024)})
+		}
+	} else {
+		out = append(out, DoctorCheck{"disk", "warn", "free space unknown"})
+	}
+	// Sandbox capability is reported truthfully; Windows/Android P1 use path
+	// guards + approvals, which is a warning rather than a failure.
+	sandbox := "none"
+	status := "warn"
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		status = "warn"
+	}
+	out = append(out, DoctorCheck{"sandbox", status, "capability=" + sandbox + " (approval + path guard active)"})
+	// DNS/CA reachability (informational; offline is a warning).
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var r net.Resolver
+	if _, err := r.LookupHost(ctx, "example.com"); err != nil {
+		out = append(out, DoctorCheck{"dns", "warn", Redact(err.Error())})
+	} else {
+		out = append(out, DoctorCheck{"dns", "ok", "resolver reachable"})
+	}
+	// Local clock sanity: year must be plausible for TLS/HTTP signing.
+	y := time.Now().UTC().Year()
+	if y < 2024 || y > 2100 {
+		out = append(out, DoctorCheck{"clock", "fail", fmt.Sprintf("system year %d", y)})
+	} else {
+		out = append(out, DoctorCheck{"clock", "ok", time.Now().UTC().Format(time.RFC3339)})
+	}
 	return out
 }
 
 var _ = strings.ToLower
-

@@ -1,9 +1,10 @@
 package config
 
-// Minimal TOML subset decoder (stdlib-only, M0 offline).
-// Supports: [table], [table.sub], key = "str" | 'lit' | int | float | bool | ["a","b"],
-// comments with #, dotted keys (a.b.c = v). Enough for Nekomata config files.
-// Full BurntSushi/toml replaces this when network is available (same Validate/Merge).
+// Minimal TOML subset decoder (stdlib-only). Supports the shapes used by
+// Nekomata config files (Plan 04): [table], [table.sub], [[array.of.tables]],
+// dotted keys, strings, ints, floats, bools, arrays, and inline tables.
+// Values are returned as map[string]any with int64/float64/bool/string/[]any
+// /map[string]any types.
 
 import (
 	"fmt"
@@ -14,31 +15,37 @@ import (
 func decodeTOML(data string) (map[string]any, error) {
 	root := map[string]any{}
 	cur := root
-	curPath := []string{}
-	setPath := func(path []string) {
-		cur = root
-		for _, p := range path {
-			m, ok := cur[p].(map[string]any)
-			if !ok {
-				m = map[string]any{}
-				cur[p] = m
-			}
-			cur = m
-		}
-	}
 	lines := strings.Split(data, "\n")
 	for ln, raw := range lines {
 		line := strings.TrimSpace(stripComment(raw))
 		if line == "" {
 			continue
 		}
+		if strings.HasPrefix(line, "[[") {
+			if !strings.HasSuffix(line, "]]") {
+				return nil, fmt.Errorf("line %d: bad array table", ln+1)
+			}
+			path := strings.TrimSpace(line[2 : len(line)-2])
+			if path == "" {
+				return nil, fmt.Errorf("line %d: empty array table", ln+1)
+			}
+			m, err := appendArrayTable(root, strings.Split(path, "."))
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %w", ln+1, err)
+			}
+			cur = m
+			continue
+		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			name := strings.TrimSpace(line[1 : len(line)-1])
-			if name == "" {
+			path := strings.TrimSpace(line[1 : len(line)-1])
+			if path == "" {
 				return nil, fmt.Errorf("line %d: empty table", ln+1)
 			}
-			curPath = strings.Split(name, ".")
-			setPath(curPath)
+			m, err := setTable(root, strings.Split(path, "."))
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %w", ln+1, err)
+			}
+			cur = m
 			continue
 		}
 		eq := strings.Index(line, "=")
@@ -51,11 +58,9 @@ func decodeTOML(data string) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", ln+1, err)
 		}
-		// dotted key support
-		parts := strings.Split(key, ".")
 		target := cur
+		parts := splitDottedKey(key)
 		for _, p := range parts[:len(parts)-1] {
-			p = strings.TrimSpace(p)
 			m, ok := target[p].(map[string]any)
 			if !ok {
 				m = map[string]any{}
@@ -63,16 +68,128 @@ func decodeTOML(data string) (map[string]any, error) {
 			}
 			target = m
 		}
-		target[strings.TrimSpace(parts[len(parts)-1])] = v
+		target[parts[len(parts)-1]] = v
 	}
 	return root, nil
+}
+
+func splitDottedKey(key string) []string {
+	var out []string
+	var b strings.Builder
+	inStr := false
+	var q rune
+	for _, r := range key {
+		if inStr {
+			if r == q {
+				inStr = false
+			}
+			b.WriteRune(r)
+			continue
+		}
+		if r == '"' || r == '\'' {
+			inStr = true
+			q = r
+			b.WriteRune(r)
+			continue
+		}
+		if r == '.' {
+			out = append(out, strings.TrimSpace(b.String()))
+			b.Reset()
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out = append(out, strings.TrimSpace(b.String()))
+	for i := range out {
+		out[i] = strings.Trim(out[i], "\"'")
+	}
+	return out
+}
+
+func setTable(root map[string]any, path []string) (map[string]any, error) {
+	cur := root
+	for _, p := range path {
+		p = strings.TrimSpace(strings.Trim(p, "\"'"))
+		if p == "" {
+			return nil, fmt.Errorf("empty table path segment")
+		}
+		v, ok := cur[p]
+		if !ok {
+			m := map[string]any{}
+			cur[p] = m
+			cur = m
+			continue
+		}
+		switch t := v.(type) {
+		case map[string]any:
+			cur = t
+		case []any:
+			if len(t) == 0 {
+				return nil, fmt.Errorf("empty array table %q", p)
+			}
+			m, ok := t[len(t)-1].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("array element is not a table: %q", p)
+			}
+			cur = m
+		default:
+			return nil, fmt.Errorf("table conflicts with scalar: %q", p)
+		}
+	}
+	return cur, nil
+}
+
+func appendArrayTable(root map[string]any, path []string) (map[string]any, error) {
+	if len(path) == 0 {
+		return nil, fmt.Errorf("empty path")
+	}
+	cur := root
+	for _, p := range path[:len(path)-1] {
+		p = strings.TrimSpace(strings.Trim(p, "\"'"))
+		v, ok := cur[p]
+		if !ok {
+			m := map[string]any{}
+			cur[p] = m
+			cur = m
+			continue
+		}
+		switch t := v.(type) {
+		case map[string]any:
+			cur = t
+		case []any:
+			if len(t) == 0 {
+				return nil, fmt.Errorf("empty array table %q", p)
+			}
+			m, ok := t[len(t)-1].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("array element is not a table: %q", p)
+			}
+			cur = m
+		default:
+			return nil, fmt.Errorf("table conflicts with scalar: %q", p)
+		}
+	}
+	leaf := strings.TrimSpace(strings.Trim(path[len(path)-1], "\"'"))
+	entry := map[string]any{}
+	arr, _ := cur[leaf].([]any)
+	cur[leaf] = append(arr, entry)
+	return entry, nil
 }
 
 func stripComment(s string) string {
 	inStr := false
 	var q rune
+	escaped := false
 	for i, r := range s {
 		if inStr {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' && q == '"' {
+				escaped = true
+				continue
+			}
 			if r == q {
 				inStr = false
 			}
@@ -95,6 +212,9 @@ func parseValue(s string) (any, error) {
 		return nil, fmt.Errorf("empty value")
 	}
 	if strings.HasPrefix(s, "[") {
+		if !strings.HasSuffix(s, "]") {
+			return nil, fmt.Errorf("unterminated array")
+		}
 		inner := strings.TrimSpace(s[1 : len(s)-1])
 		if inner == "" {
 			return []any{}, nil
@@ -102,13 +222,45 @@ func parseValue(s string) (any, error) {
 		parts := splitTop(inner, ',')
 		out := make([]any, 0, len(parts))
 		for _, p := range parts {
-			v, err := parseValue(strings.TrimSpace(p))
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			v, err := parseValue(p)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, v)
 		}
 		return out, nil
+	}
+	if strings.HasPrefix(s, "{") {
+		if !strings.HasSuffix(s, "}") {
+			return nil, fmt.Errorf("unterminated inline table")
+		}
+		inner := strings.TrimSpace(s[1 : len(s)-1])
+		m := map[string]any{}
+		if inner == "" {
+			return m, nil
+		}
+		for _, p := range splitTop(inner, ',') {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			eq := strings.Index(p, "=")
+			if eq < 0 {
+				return nil, fmt.Errorf("bad inline table entry: %s", p)
+			}
+			k := strings.TrimSpace(p[:eq])
+			k = strings.Trim(k, "\"'")
+			v, err := parseValue(strings.TrimSpace(p[eq+1:]))
+			if err != nil {
+				return nil, err
+			}
+			m[k] = v
+		}
+		return m, nil
 	}
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
 		u, err := strconv.Unquote(s)
@@ -126,10 +278,11 @@ func parseValue(s string) (any, error) {
 	case "false":
 		return false, nil
 	}
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+	clean := strings.ReplaceAll(s, "_", "")
+	if i, err := strconv.ParseInt(clean, 10, 64); err == nil {
 		return i, nil
 	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
+	if f, err := strconv.ParseFloat(clean, 64); err == nil {
 		return f, nil
 	}
 	return nil, fmt.Errorf("cannot parse value: %s", s)
@@ -140,9 +293,18 @@ func splitTop(s string, sep rune) []string {
 	depth := 0
 	inStr := false
 	var q rune
+	escaped := false
 	start := 0
 	for i, r := range s {
 		if inStr {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' && q == '"' {
+				escaped = true
+				continue
+			}
 			if r == q {
 				inStr = false
 			}
@@ -152,9 +314,9 @@ func splitTop(s string, sep rune) []string {
 		case '"', '\'':
 			inStr = true
 			q = r
-		case '[':
+		case '[', '{':
 			depth++
-		case ']':
+		case ']', '}':
 			depth--
 		default:
 			if r == sep && depth == 0 {
@@ -166,4 +328,3 @@ func splitTop(s string, sep rune) []string {
 	out = append(out, s[start:])
 	return out
 }
-

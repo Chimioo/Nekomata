@@ -43,6 +43,10 @@ func (w WorkspaceSession) Resolve(p string) (string, error) {
 			abs = filepath.Join(real, filepath.Base(abs))
 		}
 	}
+	// Final component may itself be a symlink pointing outside the roots.
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
 	lower := strings.ToLower(abs)
 	for _, d := range w.DenyList {
 		dl := strings.ToLower(filepath.Clean(d))
@@ -50,6 +54,13 @@ func (w WorkspaceSession) Resolve(p string) (string, error) {
 			return "", fmt.Errorf("scope: denied path")
 		}
 		if strings.Contains(d, ".ssh") && strings.Contains(lower, ".ssh") {
+			return "", fmt.Errorf("scope: denied path")
+		}
+	}
+	// Re-check deny list after full symlink resolution.
+	for _, d := range w.DenyList {
+		dl := strings.ToLower(filepath.Clean(d))
+		if lower == dl || strings.HasPrefix(lower, dl+string(os.PathSeparator)) {
 			return "", fmt.Errorf("scope: denied path")
 		}
 	}

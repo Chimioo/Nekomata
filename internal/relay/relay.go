@@ -15,7 +15,7 @@ type Router struct {
 	boxes   map[string]*mailbox
 	BufSize int
 	BufTTL  time.Duration
-	now func() time.Time
+	now     func() time.Time
 }
 
 type frame struct {

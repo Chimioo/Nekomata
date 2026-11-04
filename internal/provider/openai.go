@@ -16,6 +16,7 @@ type Compat struct {
 	MergeConsecutiveUser bool
 	SystemAsUser         bool
 	ParallelToolCalls    bool
+	StrictAlternation    bool
 }
 
 // HTTPDoer is the injectable transport (stdlib only; tests and cassette wrap it).
@@ -25,17 +26,39 @@ type HTTPDoer interface {
 
 // OpenAIChat is a Chat-Completions SSE adapter (openai-chat).
 type OpenAIChat struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-	Compat  Compat
-	Doer    HTTPDoer
+	BaseURL   string
+	APIKey    string
+	Model     string
+	Compat    Compat
+	Doer      HTTPDoer
+	Headers   map[string]string
+	Query     map[string]string
+	BodyMerge map[string]any
+	BodyOps   []BodyOp
+	Caps      ModelCaps
+	HasCaps   bool
+	MaxOutput int
+}
+
+func NewOpenAIChat(cfg Config) *OpenAIChat {
+	o := &OpenAIChat{
+		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: cfg.Model, Compat: cfg.Compat,
+		Headers: cfg.Headers, Query: cfg.Query, BodyMerge: cfg.BodyMerge, BodyOps: cfg.BodyOps,
+		Caps: cfg.Caps, HasCaps: cfg.HasCaps, MaxOutput: cfg.MaxOutput,
+	}
+	if o.BaseURL == "" {
+		o.BaseURL = "https://api.openai.com/v1"
+	}
+	return o
 }
 
 func (o *OpenAIChat) Family() string { return "openai" }
 
 func (o *OpenAIChat) Capabilities(model string) ModelCaps {
-	return ModelCaps{Context: 128000, MaxOutput: 4096, Vision: false, ToolUse: true, Reasoning: false, Cache: false}
+	if o.HasCaps {
+		return o.Caps
+	}
+	return ModelCaps{Context: 128000, MaxOutput: 4096, Vision: true, ToolUse: true, Reasoning: false, Cache: false}
 }
 
 // toChatRequest converts a ModelRequest to chat-completions JSON.
@@ -65,7 +88,11 @@ func (o *OpenAIChat) toChatRequest(req ModelRequest) map[string]any {
 			}
 			msgs = append(msgs, map[string]any{"role": "assistant", "content": nil, "tool_calls": tc})
 		case m.ToolResult != nil:
-			msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": m.ToolResult.CallID, "content": m.ToolResult.Text})
+			if o.Compat.StrictAlternation {
+				msgs = append(msgs, map[string]any{"role": "user", "content": m.ToolResult.Text})
+			} else {
+				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": m.ToolResult.CallID, "content": m.ToolResult.Text})
+			}
 		default:
 			msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Text})
 		}
@@ -74,7 +101,11 @@ func (o *OpenAIChat) toChatRequest(req ModelRequest) map[string]any {
 	if !o.Compat.ParallelToolCalls {
 		// enforcement happens in the agent loop; adapter just declares.
 	}
-	body := map[string]any{"model": o.Model, "messages": msgs, "stream": true}
+	maxOut := o.MaxOutput
+	if maxOut <= 0 {
+		maxOut = 4096
+	}
+	body := map[string]any{"model": o.Model, "messages": msgs, "stream": true, "max_tokens": maxOut}
 	if len(req.Tools) > 0 {
 		tools := []map[string]any{}
 		for _, t := range req.Tools {
@@ -101,14 +132,29 @@ func mergeUserRuns(in []WireMsg) []WireMsg {
 
 // Stream posts the request and translates SSE chunks to StreamEvents.
 func (o *OpenAIChat) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEvent, error) {
-	body, _ := json.Marshal(o.toChatRequest(req))
+	payload := o.toChatRequest(req)
+	if len(o.BodyMerge) > 0 {
+		payload = MergeBody(payload, o.BodyMerge)
+	}
+	payload = ApplyOps(payload, o.BodyOps)
+	body, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", strings.TrimSuffix(o.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if o.APIKey != "" {
+	for k, v := range o.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	if o.APIKey != "" && httpReq.Header.Get("Authorization") == "" {
 		httpReq.Header.Set("Authorization", "Bearer "+o.APIKey)
+	}
+	if len(o.Query) > 0 {
+		q := httpReq.URL.Query()
+		for k, v := range o.Query {
+			q.Set(k, v)
+		}
+		httpReq.URL.RawQuery = q.Encode()
 	}
 	doer := o.Doer
 	if doer == nil {
@@ -212,7 +258,7 @@ func classifyHTTP(status int, body string) *ProviderErr {
 		return &ProviderErr{Kind: "auth", Status: status, Message: body}
 	case status == 429:
 		return &ProviderErr{Kind: "rate_limited", Status: status, Message: body}
-	case status == 400 && strings.Contains(strings.ToLower(body), "context") :
+	case status == 400 && strings.Contains(strings.ToLower(body), "context"):
 		return &ProviderErr{Kind: "context_overflow", Status: status, Message: body}
 	case status >= 500:
 		return &ProviderErr{Kind: "server_5xx", Status: status, Message: body}

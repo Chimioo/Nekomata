@@ -7,30 +7,30 @@ const Protocol = "nmp/1.0"
 
 // JSON-RPC envelope.
 type Request struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      string `json:"id,omitempty"`
-	Method  string `json:"method,omitempty"`
+	JSONRPC string         `json:"jsonrpc"`
+	ID      string         `json:"id,omitempty"`
+	Method  string         `json:"method,omitempty"`
 	Params  map[string]any `json:"params,omitempty"`
 }
 
 type Response struct {
-	JSONRPC string     `json:"jsonrpc"`
-	ID      string     `json:"id"`
-	Result  any        `json:"result,omitempty"`
-	Error   *RPCError  `json:"error,omitempty"`
+	JSONRPC string    `json:"jsonrpc"`
+	ID      string    `json:"id"`
+	Result  any       `json:"result,omitempty"`
+	Error   *RPCError `json:"error,omitempty"`
 }
 
 type RPCError struct {
-	Code    int            `json:"code"`
-	Message string         `json:"message"`
-	Data    *ErrorData     `json:"data,omitempty"`
+	Code    int        `json:"code"`
+	Message string     `json:"message"`
+	Data    *ErrorData `json:"data,omitempty"`
 }
 
 type ErrorData struct {
-	Kind        string         `json:"kind"`
-	Retryable   bool           `json:"retryable"`
-	Details     map[string]any `json:"details,omitempty"`
-	RetryAfterMs *int64        `json:"retry_after_ms,omitempty"`
+	Kind         string         `json:"kind"`
+	Retryable    bool           `json:"retryable"`
+	Details      map[string]any `json:"details,omitempty"`
+	RetryAfterMs *int64         `json:"retry_after_ms,omitempty"`
 }
 
 // Notification is a server-to-client event (no id).
@@ -65,10 +65,10 @@ type Capabilities struct {
 }
 
 type InitializeResult struct {
-	Protocol     string       `json:"protocol"`
-	Server       ServerInfo   `json:"server"`
-	Capabilities SrvCaps      `json:"capabilities"`
-	Limits       Limits       `json:"limits"`
+	Protocol     string     `json:"protocol"`
+	Server       ServerInfo `json:"server"`
+	Capabilities SrvCaps    `json:"capabilities"`
+	Limits       Limits     `json:"limits"`
 }
 
 type ServerInfo struct {
@@ -77,9 +77,9 @@ type ServerInfo struct {
 }
 
 type SrvCaps struct {
-	Sandbox  string   `json:"sandbox"`
+	Sandbox   string   `json:"sandbox"`
 	Executors []string `json:"executors"`
-	Features []string `json:"features"`
+	Features  []string `json:"features"`
 }
 
 type Limits struct {
@@ -172,6 +172,10 @@ var MethodWhitelist = []string{
 	"provider/setSecret",
 	"mcp/list",
 	"mcp/call",
+	"mcp/resource_list",
+	"mcp/resource_read",
+	"mcp/prompt_list",
+	"mcp/prompt_get",
 	"skill/list",
 	"hook/list",
 	"memory/search",

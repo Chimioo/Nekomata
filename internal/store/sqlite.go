@@ -1,4 +1,4 @@
-//go:build sqlite
+//go:build !nosqlite
 
 package store
 
@@ -11,11 +11,10 @@ import (
 	"sync"
 	"time"
 
+	_ "modernc.org/sqlite"
 	"nekomata/internal/domain"
 	"nekomata/internal/errx"
-	_ "modernc.org/sqlite"
 )
-
 
 const schemaV3 = `
 PRAGMA journal_mode=WAL;
@@ -30,24 +29,24 @@ CREATE TABLE IF NOT EXISTS threads(
   title TEXT NOT NULL DEFAULT 'untitled',
   parent_thread_id TEXT, fork_at_seq INTEGER,
   profile JSON NOT NULL DEFAULT '{}', overrides JSON NOT NULL DEFAULT '{}',
-  memory_mode TEXT NOT NULL DEFAULT 'inherit',
+  memory_mode TEXT NOT NULL DEFAULT 'inherit' CHECK(memory_mode IN ('inherit','on','off')),
   last_seq INTEGER NOT NULL DEFAULT 0,
-  archived INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1,2)),
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS turns(
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-  seq_start INTEGER, seq_end INTEGER, status TEXT NOT NULL,
+  seq_start INTEGER, seq_end INTEGER, status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','interrupted')),
   step INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, ended_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_turns_thread ON turns(thread_id);
 CREATE TABLE IF NOT EXISTS items(
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-  seq INTEGER NOT NULL, turn_id TEXT REFERENCES turns(id),
+  seq INTEGER NOT NULL CHECK(seq>0), turn_id TEXT REFERENCES turns(id),
   kind TEXT NOT NULL, origin TEXT NOT NULL, model_role TEXT,
-  vis INTEGER NOT NULL, status TEXT NOT NULL,
+  vis INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('in_progress','completed','failed','cancelled','interrupted')),
   superseded_by TEXT REFERENCES items(id),
-  anchor_seq INTEGER, anchor_after INTEGER NOT NULL DEFAULT 0,
+  anchor_seq INTEGER, anchor_after INTEGER NOT NULL DEFAULT 0 CHECK(anchor_after IN (0,1)),
   payload JSON NOT NULL, provider_data JSON,
   created_at INTEGER NOT NULL,
   UNIQUE(thread_id, seq)
@@ -58,9 +57,9 @@ CREATE INDEX IF NOT EXISTS idx_items_superseded ON items(superseded_by);
 CREATE INDEX IF NOT EXISTS idx_items_callid ON items(json_extract(payload,'$.call_id'));
 CREATE TABLE IF NOT EXISTS approvals(
   id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE, item_id TEXT REFERENCES items(id),
-  tool TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'tool',
+  tool TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'tool' CHECK(kind IN ('tool','pair','trust')),
   request JSON NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','denied','expired')),
   response JSON, created_at INTEGER NOT NULL, resolved_at INTEGER,
   winner_device TEXT
 );
@@ -87,10 +86,10 @@ CREATE TABLE IF NOT EXISTS devices(
 );
 CREATE TABLE IF NOT EXISTS blobs(
   sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, mime TEXT,
-  refcount INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  refcount INTEGER NOT NULL DEFAULT 0 CHECK(refcount>=0), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memories(
-  id TEXT PRIMARY KEY, scope TEXT NOT NULL, scope_id TEXT,
+  id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('global','project','session')), scope_id TEXT CHECK((scope='global' AND scope_id IS NULL) OR (scope!='global' AND scope_id IS NOT NULL)),
   kind TEXT NOT NULL, content TEXT NOT NULL, tags JSON NOT NULL DEFAULT '[]',
   source JSON NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active',
   supersedes TEXT, pinned INTEGER NOT NULL DEFAULT 0,
@@ -98,14 +97,17 @@ CREATE TABLE IF NOT EXISTS memories(
   last_used_at INTEGER, use_count INTEGER NOT NULL DEFAULT 0,
   embedding BLOB
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(thread_id, seq, kind, text, tokenize='trigram');
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(scope, scope_id, content, tokenize='trigram');
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(thread_id, seq UNINDEXED, kind UNINDEXED, text, tokenize='trigram');
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, scope_id UNINDEXED, content, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS trust(
   project_id TEXT NOT NULL PRIMARY KEY,
   fingerprint TEXT NOT NULL,
   decided_by TEXT NOT NULL,
   decided_at INTEGER NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS items_fts_delete AFTER DELETE ON items BEGIN
+  DELETE FROM items_fts WHERE thread_id=old.thread_id AND seq=old.seq;
+END;
 `
 
 type sqliteStore struct {
@@ -144,12 +146,25 @@ func OpenMemory() (Store, error) {
 }
 
 func (s *sqliteStore) migrate() error {
-	_, err := s.db.Exec(schemaV3)
+	var v int
+	_ = s.db.QueryRow("PRAGMA user_version").Scan(&v)
+	if v >= 3 {
+		return nil
+	}
+	// Fresh databases and pre-v3 databases converge on schemaV3; every DDL
+	// statement is idempotent (CREATE ... IF NOT EXISTS).
+	tx, err := s.db.Begin()
 	if err != nil {
+		return fmt.Errorf("migrate begin: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schemaV3); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	_, _ = s.db.Exec("PRAGMA user_version = 3")
-	return nil
+	if _, err := tx.Exec("PRAGMA user_version = 3"); err != nil {
+		return fmt.Errorf("migrate version: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (s *sqliteStore) Close() error { return s.db.Close() }
@@ -570,13 +585,23 @@ func (s *sqliteStore) ListItems(ctx context.Context, threadID string, afterSeq i
 	return out, nil
 }
 
-func (s *sqliteStore) SearchItems(ctx context.Context, query string, limit int) ([]Hit, error) {
+func (s *sqliteStore) SearchItems(ctx context.Context, query string, projectID *string, limit int) ([]Hit, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT thread_id, seq, kind, text FROM items_fts WHERE text MATCH ? LIMIT ?",
-		query, limit)
+	var rows *sql.Rows
+	var err error
+	if projectID != nil {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT f.thread_id, f.seq, f.kind, f.text FROM items_fts f
+			 JOIN threads t ON t.id=f.thread_id
+			 WHERE items_fts MATCH ? AND t.project_id=? LIMIT ?`,
+			ftsQuery(query), *projectID, limit)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			"SELECT thread_id, seq, kind, text FROM items_fts WHERE items_fts MATCH ? LIMIT ?",
+			ftsQuery(query), limit)
+	}
 	if err != nil {
 		return nil, errx.Wrap(errx.KindInternal, "fts", err)
 	}
@@ -589,17 +614,7 @@ func (s *sqliteStore) SearchItems(ctx context.Context, query string, limit int) 
 		}
 		out = append(out, h)
 	}
-	return out, nil
-}
-
-func (s *sqliteStore) CreateApproval(ctx context.Context, id, threadID string, tool, kind string, req any) error {
-	_, err := s.db.ExecContext(ctx,
-		"INSERT INTO approvals(id,thread_id,tool,kind,request,status,created_at) VALUES(?,?,?,?,?,?,?)",
-		id, threadID, tool, kind, canon(req), "pending", nowMs())
-	if err != nil {
-		return errx.Wrap(errx.KindInternal, "create approval", err)
-	}
-	return nil
+	return out, rows.Err()
 }
 
 func (s *sqliteStore) CASApproval(ctx context.Context, id, fromStatus, toStatus string, resp any) (bool, error) {
@@ -639,7 +654,9 @@ func (s *sqliteStore) UpsertBlob(ctx context.Context, sha256 string, size int64,
 
 func (s *sqliteStore) BlobRef(ctx context.Context, sha256 string, delta int) error {
 	_, err := s.db.ExecContext(ctx,
-		"UPDATE blobs SET refcount=refcount+?, updated_at=? WHERE sha256=?", delta, nowMs(), sha256)
+		`INSERT INTO blobs(sha256,size,mime,refcount,created_at,updated_at) VALUES(?,0,'',?,?,?)
+		 ON CONFLICT(sha256) DO UPDATE SET refcount=refcount+excluded.refcount, updated_at=excluded.updated_at`,
+		sha256, delta, nowMs(), nowMs())
 	if err != nil {
 		return errx.Wrap(errx.KindInternal, "blob ref", err)
 	}
@@ -691,6 +708,3 @@ func (s *sqliteStore) RecoverInterrupted(ctx context.Context) ([]ItemSeed, error
 	}
 	return seeds, nil
 }
-
-
-

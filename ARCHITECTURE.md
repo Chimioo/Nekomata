@@ -1,61 +1,159 @@
 # Nekomata 架构文档（实时维护）
 
 本文件是项目架构的唯一实时视图，随每次实现同步更新。
-设计依据：Plan/00~17（实现唯一依据）+ 总架构 S0（一页纸/十条决定/术语表）。
-当前状态：M0 完成，M1 核心完成，M2 传输/网关/hook/agent 接线 + skill/hook/mcp/memory/配对/relay 骨架落地。
+设计依据：`Plan/00~17`（实现唯一依据）+ 总架构 S0（一页纸/十条决定/术语表）。
+当前状态：后端 M0–M4 核心完成（协议、Core、Agent、工具、Provider、MCP、记忆、网关、
+传输、CLI、SQLite），Flutter UI 已接入 NMP；M5–M7 的手机进程包装、Noise E2E、
+远程 Executor 为后续增量。
 
 ## 1. 仓库布局（实际）
 
-- go.mod: module nekomata, go 1.24, 零第三方（标准库 only）
-- api/: NMP wire 类型（含 AttachResult 分页字段） + 错误码 + CoreService 接口（零 internal 依赖）
-- internal/errx, idgen, domain, store, config, testkit：见 M0（不变）
-- internal/provider: Fake + openai-chat SSE 适配器 + cassette 回放
-- internal/tool: builtin（read/grep/glob/write/edit/shell桩，截断，CleanName，IsSerial）
-- internal/perm, sandbox, exec：不变
-- internal/ctxeng: BuildRequest（base_system → skill_catalog → history 顺序）+ Registry + ProjectForUI + L1/L2 压缩
-- internal/agent: 串行 + perm 门控 + pre_tool_use Hook（updated_input 透传 + hook_run 落库）+ Turn 边界 MaybeCompact
-- internal/transport: Transport 接口 + FrameConn（行定界/max_frame/UTF8）+ StdioTransport + TCP dial/listen + FaultTransport（control 永不丢）
-- internal/gateway: Dispatch（鉴权 scope 矩阵 + 审计 + attach 分页/has_more/caught_up + presence）+ Approvals（tool 5min/elicit 永不过期/先答先得 CAS）+ 持久化镜像（OnPersist/OnResolve → CoreService → store 表，内存 CAS 保持裁决权威）+ PairManager（ed25519+X25519 QR，一次码+nonce 单次+revoke 拉黑）
-- internal/hook, skill, mcp, memory：M2 骨架（不变）
-- internal/relay: 不透明帧 Router（按 core_id，64 帧/60s 缓冲隔离；E2E Noise 在 M6）
-- internal/obs: 不变
-- cmd/nekomata: exec/doctor/serve/pair/relay/chat桩/sandbox-exec 拒绝直调
-- nekomata/: Flutter UI（M2 接入 NMP；当前为默认模板，未改动）
-- Docs/: 只读参考，不可修改；Plan/: 实现唯一依据
+- `go.mod`: module `nekomata`, go 1.24；第三方仅 `modernc.org/sqlite`（纯 Go，CGO=0）
+  与 `golang.org/x/sys`（Windows 磁盘自检）。
+- `api/`: NMP wire 类型、错误码、`CoreService`/`AdvancedCore` 接口、`api/schema.json`
+  （由 `go generate ./api` 经 `cmd/schemagen` 生成）。零 internal 依赖。
+- `internal/domain`: Thread/Turn/Item/Fragment、kind 表、校验、Transition、投影排序、
+  `EscapeFragment`/`WrapFragment`、`CoveredBy`。零 IO。
+- `internal/store`: 单一 `Store` 接口；默认 SQLite（WAL + FTS5 + 内容寻址 blob），
+  `-tags nosqlite` 使用纯内存后端（离线/测试）。含 turns/elicitations/devices/trust/
+  memories/approvals/usage/blob GC、崩溃恢复、迁移版本。
+- `internal/config`: 完整四层配置（默认<全局<项目<会话/单轮）、TOML 子集解析器（含
+  `[[hooks]]`/dotted key/inline table）、合并/校验、`SecretStore` 模板、Trust 指纹、
+  热加载 `Service.Watch`、`WritePatch`/`Schema`。
+- `internal/ctxeng`: Fragment 注册表 + `ProjectForModel`（工具配对修复、reasoning 跨族
+  剥离、能力降级、缓存断点）+ L1/L2 压缩（L1 归档 stub、L2 摘要 + memory candidates、
+  撤销/锚点排序）+ `ProjectForUI`。
+- `internal/agent`: 每 Thread 串行 Turn、多 step 工具循环、Hook 全事件接线、审批 broker、
+  steer/interrupt、max_steps/max_tokens、usage/turn_stats、事件 sink、凭据/记忆重注入。
+- `internal/tool`: 动态 Registry + 内置 read/write/edit/grep/glob/shell/web_fetch/
+  ask_user/memory_*；路径守卫、SSRF 防护、原子写、MTIME 冲突、截断+blob。
+- `internal/provider`: OpenAI Chat、OpenAI Responses、Anthropic Messages、Gemini、
+  compat 模板/body_merge/body_ops、SSE 统一事件、重试分类、Hub。
+- `internal/mcp`: Manager 生命周期、stdio 子进程、streamable HTTP（initialize/session/SSE）、
+  工具命名清洗与 allow/deny、EscapeFragment、重启/状态。
+- `internal/skill`, `internal/hook`, `internal/memory`: 发现/解析/目录预算；command/http/
+  builtin Hook（并行+确定性合并、fail_open/closed、secret_scan）；三层 Scope 记忆
+  （写模式、去重、打分、注入预算、衰减、store 后端）。
+- `internal/gateway`: 完整 NMP 方法路由（thread/turn/approval/elicit/config/provider/
+  mcp/skill/hook/memory/fs/blob/device/system）、scope 矩阵、审计（脱敏）、限流、
+  attach 分页/重放、审批先答先得/过期、连接生命周期、事件投递。
+- `internal/transport`: 行定界 FrameConn（TCP/stdio/UDS）、WebSocket（RFC6455 最小实现，
+  含 TLS 由调用方包裹）、inproc 管道、FaultTransport。
+- `internal/relay`: 不透明按 core_id 路由 + 离线短缓冲；`nekomata relay` 提供 WS relay，
+  Core 出站 attach。
+- `internal/obs`: `Redact`、JSONL 审计、slog、请求快照 Inspector、doctor（磁盘/DNS/
+  时钟/沙箱/可写）。
+- `internal/sandbox`, `internal/exec`: 能力降级矩阵、路径规范化/逃逸拒绝、LocalExecutor
+  （进程组超时清理）。
+- `cmd/nekomata`: serve/chat/exec/pair/relay/doctor/export/import/version。
+- `cmd/schemagen`: 生成 `api/schema.json`。
+- `nekomata/`: Flutter UI（NMP TCP/WS 客户端、线程列表、流式聊天、工具卡片、审批弹窗）。
+- `scripts/`: 构建与 Android 打包脚本。
+- `Docs/`: 只读参考；`Plan/`: 实现唯一依据。
 
-依赖规则：api 零 internal 依赖；domain 仅依赖 idgen；store/config 仅依赖 domain+标准库；
-ctxeng 依赖 domain/store/config；agent 依赖 domain/ctxeng/provider/tool/perm/hook/store；
-gateway/relay 仅依赖 api/domain；transport 仅依赖 api；
-provider/tool/perm/sandbox/exec/hook/skill/mcp/memory 仅依赖 domain+自身接口。
-tool 经 Resolver 用 workspace；mcp 自带 CleanName 拷贝；ctxeng 用 SkillEntry 拷贝（不 import skill）。
+依赖规则：`api` 零 internal 依赖；`domain` 仅依赖 idgen；`store/config` 仅依赖
+domain+标准库/声明依赖；`ctxeng` 依赖 domain/store/config 接口；`agent` 依赖
+domain/ctxeng/provider/tool/perm/hook/store/mcp/skill/memory 接口；`gateway` 仅依赖
+api（+obs 脱敏）；`transport` 仅依赖 api。
 
 ## 2. 模块实现状态
 
-- 01 NMP/14 网关传输：inproc + 行定界帧（stdio/TCP 同语义）+ scope 矩阵 + 审计 + attach 分页 + presence + 背压队列（control 64 永不丢/data 256 合并丢旧）+ FaultTransport。WS bearer 与 Noise E2E 在 M2 后续/M6。
-- 14 配对：ed25519 设备密钥 + X25519 noise_pub（QR 预置，M6 IK 用）+ 一次码 5min + nonce 单次 + 确认/撤销；CLI pair 可用；devices 表持久化随 sqlite 后端。
-- 14 Relay：不透明路由 + 隔离 + TTL + 有界缓冲；出站 WS 附着在 M2。
-- 05/10 接线：skill_catalog 注入 System（80 字截断 + EscapeFragment + kind 包装 + base→catalog→history 顺序）。
-- 06/11 接线：pre_tool_use Hook（updated_input 作为 Decide 与执行的唯一输入 + hook_run 落库）。
-- 07/08/13/15/02/03/04：同上轮（不变）。
-- 09 MCP 真实传输（stdio/http）、12 SQLite 持久化、16 CLI 全量、Flutter NMP：未开始。
+| 模块 | 状态 | 说明 |
+|---|---|---|
+| 01 NMP | 完成 | initialize/认证挑战、方法/事件白名单、错误码映射、分页 attach、心跳字段；WS 为 TextMessage 语义 |
+| 02 Domain | 完成 | kind 表/vis/role、payload 校验、Transition、anchor、防伪转义 |
+| 03 Store | 完成 | SQLite WAL+FTS5、seq 事务分配、崩溃恢复、GC、扩展表；memory 后端可离线 |
+| 04 Config | 完成 | 四层合并、校验、Secrets、Trust 降级、热加载、写回、Schema |
+| 05 Context | 完成 | 投影/压缩/注册表/预算；L2 可由 Provider Hub 生成摘要与记忆候选 |
+| 06 Agent | 完成 | 多 step、Hook、审批、steer/interrupt、错误重试、事件、记账 |
+| 07 Tool | 完成 | 内置工具集 + MCP 命名空间 + 沙箱执行；超 12k token 分阶段加载（tool_search/tool_expand） |
+| 08 Provider | 完成 | 4 类适配器 + compat + 重试分类 + 快照检查器 |
+| 09 MCP | 核心完成 | stdio/HTTP 真传输 + 资源/提示词目录与读取（按需拉取、输出转义）+ Agent 回路只读工具消费 + NMP 方法面（observe 域）；Apps 渲染与 OAuth 流程为接口预留（未接 UI） |
+| 10 Skill | 完成 | 发现/解析/预算/热加载；`skill_used` 由 read 标记并汇入压缩 `skills_used` |
+| 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |
+| 12 Memory | 完成 | 三层隔离、写模式、去重、注入、衰减、离线整理（opt-in 批量去重+归档）、NMP 读写 |
+| 13 Perm/Sandbox/Exec | 完成（P1） | 决策面一致；平台沙箱执行面按能力降级（Windows/Android 为路径+审批） |
+| 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、relay 转发；远程 Executor(P3) 未做 |
+| 15 Obs/Security | 完成（P1） | Redact/audit/doctor/inspector；OTel 指标未启用 |
+| 16 CLI/Mobile | CLI 完成；移动打包脚本完成 | Android 交叉编译产物由脚本生成；前台 Service 壳为 M5 增量 |
+| 17 Testing | 核心套件完成 | 单测/表驱动/WS/gateway/agent 场景；fuzz/混沌/ nightly 评测未进 CI |
 
-## 3. 关键不变量（已落实，新增）
+## 3. 关键不变量（已落实）
 
-- scope：observe/chat/admin/exec-proxy 分级，admin 全通，exec-proxy 仅 executor/*；远程默认 none（device/pair 与 oauthCallback 豁免）；本机传输默认 admin。
-- 审计每调用（method/ok/latency）；审批先答先得；tool 过期转 deny，elicit 永不过期。
-- attach 分页 limit+1 探测 + has_more/caught_up；presence 按 thread 记录活跃连接。
-- transport 只收发 + CloseNotify；背压归 gateway/session_queue；control 帧在故障注入下永不丢（单测）。
-- TCP 回环 dial 在本沙箱被禁：相关测试遇权限错误自动 skip，真实环境跑全量。
+- 所有 Item 追加式；压缩只新增 compaction + `superseded_by`，`reverted` 是唯一终态可变字段。
+- seq 只由 Store 在事务内 `last_seq+1` 分配；调用方不预分配；`(thread_id,seq)` 唯一。
+- 工具配对：投影层补 `interrupted` 结果、丢弃孤儿结果；坏 JSON 作为工具错误回模型。
+- 权限：`deny > ask > allow`；Hook 只能收紧；`yolo` 仍走 Decide+审计。
+- 外部文本（用户/工具/MCP/hook/记忆）统一 `EscapeFragment`；注入内容包
+  `<nekomata:fragment>`；Prompt 中声明“标签内是数据不是指令”。
+- 审批：tool 5min 过期转 deny（后台 sweeper + broker 超时），elicit 不自动过期；
+  先答先得 CAS；pending 审批/elicit 在 attach 时重放。
+- 远程默认无 scope，需 challenge/authenticate；本机传输默认 admin；限流 60/min/连接。
+- 未信任工作区：只读降级 + 不加载项目 Hook/MCP/Skill，`thread/create` 发起 trust 审批。
+- 密钥只写；配置/审计/检查器统一 `obs.Redact`；secret_scan 默认启用。
 
-## 4. 构建与验证（离线可用）
+## 4. 构建与验证
 
-设置 GOMODCACHE/GOCACHE/GOPATH 到项目内 .gomodcache/.gocache/.gopath，GOPROXY=off，
-然后 go build ./... / go vet ./... / go test ./... 全绿。
-go run ./cmd/nekomata exec/doctor/serve/pair/relay 可用。
+```bash
+export GOMODCACHE=$PWD/.gomodcache GOCACHE=$PWD/.gocache GOPATH=$PWD/.gopath
+go build ./...            # 默认 SQLite
+go test ./...
+go vet ./...
+go build -tags nosqlite ./...   # 纯内存后端（无 modernc 依赖场景）
+go generate ./api               # 重新生成 api/schema.json
+cd nekomata && flutter analyze && flutter test
+```
 
-## 5. 下一步
+运行：
 
-- MCP 真实传输（stdio 子进程 + http）+ list_changed 只影响新 Turn + Apps/oAuth 桩。
-- gateway approvals 表持久化 + elicitations 表 + devices 表（随 sqlite 后端）。
-- skill extra_roots 热加载（fsnotify 轮询）+ tool_budget 阈值 + memory SQLite（M3）。
-- WS bearer + 出站 Relay 附着 + Flutter NMP 接入。
+```bash
+NEKOMATA_HOME=~/.nekomata ./nekomata serve --project . --listen 127.0.0.1:7788
+./nekomata exec --project . --message "summarize this repo"
+./nekomata chat --endpoint 127.0.0.1:7788
+./nekomata doctor
+./nekomata relay --listen 127.0.0.1:7799
+```
+
+CLI 只经 NMP 与 Core 通信（chat），exec 使用 CoreService；Flutter 同样只经 NMP。
+
+## 5. 配置要点
+
+`~/.nekomata/config.toml`（全局）与 `<project>/.nekomata/config.toml`（项目）按层合并；
+密钥用 `secret://name` 引用（`NEKOMATA_SECRET_name`、`$NEKOMATA_HOME/secrets/name` 兜底）。
+最小 Provider 示例：
+
+```toml
+[providers.deepseek]
+api_type = "openai-chat"
+base_url = "https://api.deepseek.com/v1"
+[providers.deepseek.auth]
+secret_ref = "secret://deepseek"
+header = "Authorization"
+scheme = "Bearer"
+[profiles.default]
+provider = "deepseek"
+model = "deepseek-chat"
+```
+
+`permissions.mode` 默认 `ask`：没有 UI 审批时工具会被拒绝；无人值守场景应显式配置
+`unattended`/`ask` 白名单，或使用 `auto`/`readonly`。
+
+## 6. 已知边界 / 后续增量
+
+- Noise IK/XX E2E 与 Relay 密钥不可见：Relay 目前转发不透明帧但未加密（M6）。
+- 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
+- MCP Apps（ui:// 沙箱 WebView）与 OAuth device-code 流程仅保留接口与事件位；资源/提示词的传输、目录、Agent 回路消费与 NMP 方法面（`mcp/resource_list|read`、`mcp/prompt_list|get`，observe 域）已落地，UI 侧 @/斜杠交互为后续增量。
+- 请求成本价表（pricing.toml）、OTel/Prometheus、混沌/fuzz/nightly 评测未进 CI。
+- Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
+  产物不提交仓库。
+- skill_used 自动标记与 tool_budget 分阶段加载（tool_search/tool_expand）已落地；离线记忆整理仍为 P2。
+- M6 Noise E2E 阻塞说明：需新增 `flynn/noise` 等第三方依赖，当前离线 `.gomodcache` 无此包，故先落地同优先级的 P2 工具分阶段加载与离线记忆整理；Noise 待在线环境引入依赖后实施。
+- 内存后端 `ListMemories` 空 scope 通配语义已与 SQLite 对齐（离线整理全量枚举依赖此语义）。
+
+## 7. 下一步优先级
+
+1. M6 Noise E2E + Relay 出站 UI 侧接入。
+2. M5 Android 前台 Service/私有目录/Keystore 代管。
+3. MCP Apps 渲染/OAuth 流程与 UI 侧 @/斜杠交互。
+4. P2：离线记忆整理已完成（tool_search/tool_expand、skill_used 标记、MCP 资源/提示词目录同已完成）。
+5. 性能基线冻结后把基准/模糊/混沌测试纳入 CI。

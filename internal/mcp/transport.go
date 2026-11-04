@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -84,7 +85,7 @@ func AttachStdio(ctx context.Context, cmd *exec.Cmd, timeout time.Duration) (*St
 	// initialize handshake (fail fast: bad server => failed, no hang)
 	initCtx, initCancel := context.WithTimeout(ctx, timeout)
 	defer initCancel()
-	if err := c.callRaw(initCtx, "initialize", map[string]any{"protocol": "mcp/1.0"}); err != nil {
+	if err := c.callRaw(initCtx, "initialize", map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "nekomata", "version": "0.3.0"}}); err != nil {
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("mcp initialize: %w (stderr: %s)", err, strings.TrimSpace(errBuf.String()))
 	}
@@ -166,6 +167,66 @@ func (c *StdioClient) ListTools(ctx context.Context) ([]ToolDef, error) {
 	return out.Tools, nil
 }
 
+// ListResources implements ResourceClient (resources/list).
+func (c *StdioClient) ListResources(ctx context.Context) ([]ResourceDef, error) {
+	raw, err := c.roundTripCtx(ctx, "resources/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Resources []ResourceDef `json:"resources"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out.Resources, nil
+}
+
+// ReadResource implements ResourceClient (resources/read).
+func (c *StdioClient) ReadResource(ctx context.Context, uri string) (string, error) {
+	raw, err := c.roundTripCtx(ctx, "resources/read", map[string]any{"uri": uri})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return string(raw), nil
+	}
+	return out.Text, nil
+}
+
+// ListPrompts implements PromptClient (prompts/list).
+func (c *StdioClient) ListPrompts(ctx context.Context) ([]PromptDef, error) {
+	raw, err := c.roundTripCtx(ctx, "prompts/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Prompts []PromptDef `json:"prompts"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out.Prompts, nil
+}
+
+// GetPrompt implements PromptClient (prompts/get).
+func (c *StdioClient) GetPrompt(ctx context.Context, name string, args string) (string, error) {
+	raw, err := c.roundTripCtx(ctx, "prompts/get", map[string]any{"name": name, "arguments": args})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return string(raw), nil
+	}
+	return out.Text, nil
+}
+
 // CallTool implements Client (tools/call).
 func (c *StdioClient) CallTool(ctx context.Context, name string, args string) (string, error) {
 	raw, err := c.roundTripCtx(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
@@ -210,12 +271,19 @@ func (c *StdioClient) Close() error {
 	return nil
 }
 
-// HTTPClient speaks streamable HTTP (plain JSON-RPC POST; SSE fallback in M2).
+// HTTPClient speaks MCP streamable HTTP: initialize/session, JSON or SSE
+// responses (Plan 09 §1).
 type HTTPClient struct {
 	URL     string
 	Headers map[string]string
 	HTTP    *http.Client
 	Timeout time.Duration
+
+	mu        sync.Mutex
+	sessionID string
+	nextID    int64
+	initOnce  sync.Once
+	initErr   error
 }
 
 func (c *HTTPClient) timeout() time.Duration {
@@ -225,28 +293,107 @@ func (c *HTTPClient) timeout() time.Duration {
 	return 60 * time.Second
 }
 
+func (c *HTTPClient) ensureInit(ctx context.Context) error {
+	c.initOnce.Do(func() {
+		c.mu.Lock()
+		params := map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "nekomata", "version": "0.3.0"},
+		}
+		c.mu.Unlock()
+		c.initErr = func() error {
+			_, err := c.postOnce(ctx, "initialize", params)
+			return err
+		}()
+		if c.initErr == nil {
+			_ = c.notify(ctx, "notifications/initialized", map[string]any{})
+		}
+	})
+	return c.initErr
+}
+
+func (c *HTTPClient) notify(ctx context.Context, method string, params any) error {
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	cctx, cancel := context.WithTimeout(ctx, c.timeout())
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, "POST", c.URL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	c.setHeaders(req)
+	resp, err := c.doer().Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+func (c *HTTPClient) doer() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return http.DefaultClient
+}
+
+func (c *HTTPClient) setHeaders(req *http.Request) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
+	}
+	c.mu.Lock()
+	sid := c.sessionID
+	c.mu.Unlock()
+	if sid != "" {
+		req.Header.Set("Mcp-Session-Id", sid)
+	}
+}
+
 func (c *HTTPClient) post(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	id := 1
-	body, _ := json.Marshal(rpcReq{JSONRPC: "2.0", ID: int64(id), Method: method, Params: params})
+	if method != "initialize" {
+		if err := c.ensureInit(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return c.postOnce(ctx, method, params)
+}
+
+func (c *HTTPClient) postOnce(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	c.mu.Lock()
+	c.nextID++
+	id := c.nextID
+	c.mu.Unlock()
+	body, _ := json.Marshal(rpcReq{JSONRPC: "2.0", ID: id, Method: method, Params: params})
 	cctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, "POST", c.URL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range c.Headers {
-		req.Header.Set(k, v)
-	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	resp, err := hc.Do(req)
+	c.setHeaders(req)
+	resp, err := c.doer().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+		c.mu.Lock()
+		c.sessionID = sid
+		c.mu.Unlock()
+	}
+	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
+		return json.RawMessage("{}"), nil
+	}
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+		return nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	ct := resp.Header.Get("Content-Type")
+	if strings.Contains(ct, "text/event-stream") {
+		return readSSEResult(resp.Body, id)
+	}
 	var rr rpcResp
 	if err := json.NewDecoder(resp.Body).Decode(&rr); err != nil {
 		return nil, err
@@ -255,6 +402,43 @@ func (c *HTTPClient) post(ctx context.Context, method string, params any) (json.
 		return nil, fmt.Errorf("mcp %d: %s", rr.Error.Code, rr.Error.Message)
 	}
 	return rr.Result, nil
+}
+
+// readSSEResult scans an SSE body for the JSON-RPC response with our id.
+func readSSEResult(body io.Reader, id int64) (json.RawMessage, error) {
+	sc := bufio.NewScanner(body)
+	sc.Buffer(make([]byte, 256*1024), maxMsgBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var env struct {
+			ID     *int64          `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &env) != nil {
+			continue
+		}
+		if env.ID != nil && *env.ID == id {
+			if env.Error != nil {
+				return nil, fmt.Errorf("mcp %d: %s", env.Error.Code, env.Error.Message)
+			}
+			return env.Result, nil
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("mcp: no response for id %d", id)
 }
 
 // ListTools implements Client.
@@ -270,6 +454,66 @@ func (c *HTTPClient) ListTools(ctx context.Context) ([]ToolDef, error) {
 		return nil, err
 	}
 	return out.Tools, nil
+}
+
+// ListResources implements ResourceClient.
+func (c *HTTPClient) ListResources(ctx context.Context) ([]ResourceDef, error) {
+	raw, err := c.post(ctx, "resources/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Resources []ResourceDef `json:"resources"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out.Resources, nil
+}
+
+// ReadResource implements ResourceClient.
+func (c *HTTPClient) ReadResource(ctx context.Context, uri string) (string, error) {
+	raw, err := c.post(ctx, "resources/read", map[string]any{"uri": uri})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return string(raw), nil
+	}
+	return out.Text, nil
+}
+
+// ListPrompts implements PromptClient.
+func (c *HTTPClient) ListPrompts(ctx context.Context) ([]PromptDef, error) {
+	raw, err := c.post(ctx, "prompts/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Prompts []PromptDef `json:"prompts"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out.Prompts, nil
+}
+
+// GetPrompt implements PromptClient.
+func (c *HTTPClient) GetPrompt(ctx context.Context, name string, args string) (string, error) {
+	raw, err := c.post(ctx, "prompts/get", map[string]any{"name": name, "arguments": args})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return string(raw), nil
+	}
+	return out.Text, nil
 }
 
 // CallTool implements Client.

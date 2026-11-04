@@ -28,7 +28,14 @@ func Downgrade(requested string, cap Capability) (State, string) {
 	return State{Mode: mode, Capability: cap, NetDeny: true}, banner
 }
 
-// Probe returns the compiled-in capability (M1: none on Windows CI, landlock note on Linux).
-func Probe() Capability {
-	return CapNone
+// EffectivePerm degrades permission mode when the platform cannot enforce a
+// sandbox (Plan 13 §2): auto + none -> ask.
+func EffectivePerm(mode string, cap Capability) (string, string) {
+	if cap == CapNone && mode == "auto" {
+		return "ask", "sandbox capability none: auto downgraded to ask"
+	}
+	if cap == CapNone && mode == "yolo" {
+		return "yolo", "yolo still audited; no kernel sandbox available"
+	}
+	return mode, ""
 }

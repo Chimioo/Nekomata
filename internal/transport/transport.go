@@ -56,7 +56,6 @@ type InprocConn struct {
 	ch chan []byte
 }
 
-func NewInprocConn() *InprocConn { return &InprocConn{ch: make(chan []byte, 1024)} }
+func NewInprocConn() *InprocConn    { return &InprocConn{ch: make(chan []byte, 1024)} }
 func (c *InprocConn) Send(b []byte) { c.ch <- b }
 func (c *InprocConn) Recv() []byte  { return <-c.ch }
-

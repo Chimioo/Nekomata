@@ -24,9 +24,9 @@ func TestTCPFrameRoundTrip(t *testing.T) {
 	c, err := DialTCP(ln.Addr().String())
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") || strings.Contains(err.Error(), "permission") {
-			 t.Skip("sandbox blocks loopback dial")
+			t.Skip("sandbox blocks loopback dial")
 		}
-		 t.Fatal(err)
+		t.Fatal(err)
 	}
 	if err != nil {
 		t.Fatal(err)

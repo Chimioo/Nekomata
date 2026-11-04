@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"nekomata/internal/domain"
-	"nekomata/internal/provider"
 	"nekomata/internal/store"
 )
 
@@ -17,7 +16,7 @@ func TestSkillCatalogInjectedAndEscaped(t *testing.T) {
 	})
 	req, err := e.BuildRequest("th", []domain.Item{
 		{ID: "1", Seq: 1, Kind: domain.KindUserMessage, Origin: domain.OriginUser, ModelRole: domain.RoleUser, Vis: 15, Status: "completed", Payload: map[string]any{"text": "hi"}},
-	}, provider.ModelCaps{})
+	}, BuildOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +41,7 @@ func TestSkillDescTruncated(t *testing.T) {
 	st, _ := store.OpenMemory()
 	e := New(st)
 	e.SetSkills([]SkillEntry{{Name: "n", Description: strings.Repeat("d", 200), Path: "/p"}})
-	req, _ := e.BuildRequest("th", nil, provider.ModelCaps{})
+	req, _ := e.BuildRequest("th", nil, BuildOpts{})
 	// description part after ": " and before " (" should be <= 80 runes
 	start := strings.Index(req.System, "- n: ")
 	rest := req.System[start+len("- n: "):]

@@ -2,3 +2,8 @@
 .gocache/
 .gopath/
 nekomata/build/
+
+# Nekomata local artifacts
+.tmp/
+dist/
+nekomata/android/app/src/main/jniLibs/*/libnekomata.so

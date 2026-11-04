@@ -1,4 +1,4 @@
-//go:build !sqlite
+//go:build nosqlite
 
 package store
 
@@ -24,6 +24,32 @@ type memoryStore struct {
 	approvals map[string]*approvalRec
 	blobs     map[string]*blobRec
 	usages    []UsageRow
+	turns     map[string]*turnRec
+	elicits   map[string]*elicitRec
+	devices   map[string]*deviceRec
+	memories  map[string]*memoryRec
+	trust     map[string]*trustRec
+	snapDir   string
+}
+
+type turnRec struct {
+	Turn Turn
+}
+
+type elicitRec struct {
+	E Elicitation
+}
+
+type deviceRec struct {
+	D Device
+}
+
+type memoryRec struct {
+	M MemoryEntry
+}
+
+type trustRec struct {
+	T TrustRec
 }
 
 type projectRec struct {
@@ -37,18 +63,18 @@ type threadRec struct {
 
 type approvalRec struct {
 	ID, ThreadID, Tool, Kind string
-	Request                 any
-	Status                  string
-	Response                any
-	CreatedAt, ResolvedAt   int64
-	Winner                  string
+	Request                  any
+	Status                   string
+	Response                 any
+	CreatedAt, ResolvedAt    int64
+	Winner                   string
 }
 
 type blobRec struct {
-	SHA256 string
-	Size   int64
-	MIME   string
-	Ref    int
+	SHA256  string
+	Size    int64
+	MIME    string
+	Ref     int
 	Updated int64
 }
 
@@ -63,7 +89,24 @@ func OpenMemory() (Store, error) {
 		items:     map[string][]Item{},
 		approvals: map[string]*approvalRec{},
 		blobs:     map[string]*blobRec{},
+		turns:     map[string]*turnRec{},
+		elicits:   map[string]*elicitRec{},
+		devices:   map[string]*deviceRec{},
+		memories:  map[string]*memoryRec{},
+		trust:     map[string]*trustRec{},
 	}, nil
+}
+
+func OpenWithDir(dir string) (Store, error) {
+	st, err := OpenMemory()
+	if err != nil {
+		return nil, err
+	}
+	if ms, ok := st.(*memoryStore); ok {
+		ms.snapDir = dir
+		_ = ms.Restore()
+	}
+	return st, nil
 }
 
 func (s *memoryStore) Close() error { return nil }
@@ -193,10 +236,14 @@ func (s *memoryStore) AppendItems(ctx context.Context, items []Item) ([]Item, er
 func (s *memoryStore) MarkSuperseded(ctx context.Context, threadID string, from, to int64, compactionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ok := s.threads[threadID]; !ok {
+		return errx.NotFound("thread not found: " + threadID)
+	}
 	for i, it := range s.items[threadID] {
 		if it.Seq >= from && it.Seq <= to && it.SupersededBy == nil && it.ID != compactionID {
-			cp := it.ID
-			_ = cp
+			if pinned, _ := it.Payload["pinned"].(bool); pinned {
+				continue
+			}
 			id := compactionID
 			s.items[threadID][i].SupersededBy = &id
 		}
@@ -261,7 +308,7 @@ func (s *memoryStore) ListItems(ctx context.Context, threadID string, afterSeq i
 	return out, nil
 }
 
-func (s *memoryStore) SearchItems(ctx context.Context, query string, limit int) ([]Hit, error) {
+func (s *memoryStore) SearchItems(ctx context.Context, query string, projectID *string, limit int) ([]Hit, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if limit <= 0 || limit > 50 {
@@ -270,6 +317,12 @@ func (s *memoryStore) SearchItems(ctx context.Context, query string, limit int) 
 	q := strings.ToLower(query)
 	var out []Hit
 	for tid, list := range s.items {
+		if projectID != nil {
+			th, ok := s.threads[tid]
+			if !ok || th.Thread.ProjectID != *projectID {
+				continue
+			}
+		}
 		for _, it := range list {
 			if it.Status == "in_progress" {
 				continue

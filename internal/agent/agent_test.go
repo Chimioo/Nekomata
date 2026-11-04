@@ -33,8 +33,8 @@ func TestStartTurnText(t *testing.T) {
 		t.Fatalf("start failed: %v", err)
 	}
 	items, _ := rt.st.ListItems(ctx, tid, 0, 100)
-	if len(items) != 3 {
-		t.Fatalf("expected 3 items (user/asst/stats), got %d", len(items))
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items (user/env/asst/stats), got %d", len(items))
 	}
 }
 

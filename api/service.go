@@ -12,3 +12,121 @@ type CoreService interface {
 	CreateApproval(id, threadID, tool, kind string, req map[string]any) error
 	CASApproval(id, fromStatus, toStatus string, resp map[string]any) (bool, error)
 }
+
+// AdvancedCore is the extended NMP surface (Plan 01 §4). The gateway
+// type-asserts it so minimal test doubles remain valid.
+type AdvancedCore interface {
+	CoreService
+
+	// thread
+	ListThreadsPaged(projectID string, limit int, cursor string, archived bool) ([]Thread, string, error)
+	ForkThread(threadID string, atSeq int64, title string) (Thread, error)
+	UpdateThreadTitle(threadID, title string) error
+	ArchiveThread(threadID string, archived int) error
+	SearchThreads(query string, projectID *string, limit int) ([]SearchHit, error)
+
+	// turn
+	StartTurnFull(threadID, text string, attachments []map[string]any, overrides map[string]any, clientReqID string) (string, error)
+	SteerTurn(threadID, message string) error
+	InterruptTurn(threadID string) error
+
+	// approvals / elicitation
+	GetApproval(id string) (map[string]any, error)
+	ListApprovals(threadID, status string, limit int) ([]map[string]any, error)
+	CreateElicitation(threadID string, schema map[string]any, prompt string) (string, error)
+	CreateElicitationWithID(id, threadID string, schema map[string]any, prompt string) error
+	ResolveElicitation(id string, result map[string]any) error
+	ListElicitations(threadID string) ([]map[string]any, error)
+
+	// config
+	ConfigRead(scope, projectID, threadID string, keys []string) (map[string]any, int64, error)
+	ConfigWrite(scope, projectID, threadID string, patch map[string]any, actorNote string) (int64, error)
+	ConfigSchema() map[string]any
+
+	// provider
+	ProviderList() []ProviderInfo
+	ProviderTest(providerID, model string) (map[string]any, error)
+	ProviderSetSecret(name, value string) error
+
+	// mcp / skill / hook
+	MCPList() []map[string]any
+	MCPRestart(server string) error
+	// MCP resource/prompt surface (Plan 09 §4). Lists return all entries
+	// (optionally filtered by server); reads render untrusted text escaped.
+	MCPResourceList(server string) []map[string]any
+	MCPResourceRead(server, uri string) (string, error)
+	MCPPromptList(server string) []map[string]any
+	MCPPromptGet(server, name, args string) (string, error)
+	SkillList(scope string) []map[string]any
+	SkillRead(name string) (string, error)
+	HookList() []map[string]any
+	HookTest(event string, payload map[string]any) (map[string]any, error)
+
+	// memory
+	MemoryList(scope, scopeID string, limit int) ([]map[string]any, error)
+	MemorySearch(query, scope, scopeID string, limit int) ([]map[string]any, error)
+	MemoryWrite(scope, scopeID, kind, content string) (string, error)
+	MemoryUpdate(id string, patch map[string]any) error
+	MemoryDelete(id string) error
+
+	// fs / blob
+	FSList(path string) ([]map[string]any, error)
+	FSRead(path string, offset, limit int) (string, error)
+	BlobPut(blobID string, chunkIndex int, data []byte, eof bool, mime string) (map[string]any, error)
+	BlobGet(sha string, offset, length int) ([]byte, bool, int64, error)
+
+	// device / system
+	DeviceList() []map[string]any
+	DeviceRevoke(deviceID string) error
+	Usage(threadID string, limit int) ([]map[string]any, error)
+	RequestLog(threadID string) []map[string]any
+
+	// workspace trust (Plan 04 §5)
+	TrustStatus(projectID string) (trusted bool, fingerprint string, err error)
+	ApproveTrust(projectID, deviceID string) error
+
+	// events: subscribe a gateway connection to a thread; fn is called for
+	// item/*, turn/*, notification/*, approval/*, elicit/* events.
+	Subscribe(connID string, fn func(threadID, method string, params map[string]any))
+	Unsubscribe(connID string)
+}
+
+type SearchHit struct {
+	ThreadID string `json:"thread_id"`
+	Seq      int64  `json:"seq"`
+	Kind     string `json:"kind"`
+	Text     string `json:"text"`
+}
+
+type ProviderInfo struct {
+	ID     string   `json:"id"`
+	Models []string `json:"models"`
+}
+
+// UnimplementedCore returns an internal error for every method. Embed it in
+// test doubles or partial services.
+type UnimplementedCore struct{}
+
+func (UnimplementedCore) CreateThread(string, string) (Thread, error) {
+	return Thread{}, &UnsupportedError{"CreateThread"}
+}
+func (UnimplementedCore) ListThreads(string) ([]Thread, error) {
+	return nil, &UnsupportedError{"ListThreads"}
+}
+func (UnimplementedCore) ReadThread(string, int64, int) (Thread, []Item, error) {
+	return Thread{}, nil, &UnsupportedError{"ReadThread"}
+}
+func (UnimplementedCore) StartTurn(string, string, string, string) (string, error) {
+	return "", &UnsupportedError{"StartTurn"}
+}
+func (UnimplementedCore) CreateApproval(string, string, string, string, map[string]any) error {
+	return &UnsupportedError{"CreateApproval"}
+}
+func (UnimplementedCore) CASApproval(string, string, string, map[string]any) (bool, error) {
+	return false, &UnsupportedError{"CASApproval"}
+}
+
+// UnsupportedError marks an optional capability absent in a test double.
+type UnsupportedError struct{ Method string }
+
+func (e *UnsupportedError) Error() string { return "unsupported: " + e.Method }

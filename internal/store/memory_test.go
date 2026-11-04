@@ -115,7 +115,7 @@ func TestSearch(t *testing.T) {
 	st, ctx := setup(t)
 	tid := threadID(t, st, ctx)
 	_, _ = st.AppendItem(ctx, Item{ThreadID: tid, Kind: domain.KindUserMessage, Origin: domain.OriginUser, ModelRole: domain.RoleUser, Vis: 15, Status: "completed", Payload: map[string]any{"text": "hello nekomata world"}})
-	hits, err := st.SearchItems(ctx, "nekomata", 10)
+	hits, err := st.SearchItems(ctx, "nekomata", nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,17 +2,23 @@ package provider
 
 import "context"
 
-// FakeProvider is a scripted provider for M0 tests (see Plan 17 testkit).
+// FakeProvider is a scripted provider for tests (see Plan 17 testkit).
+// ToolCalls are emitted on the first Stream call only unless AlwaysToolCalls
+// is set, which models a multi-step script without looping forever.
 type FakeProvider struct {
-	Text    string
-	ToolCalls []ToolCallFrag
-	Usage   *Usage
-	Err     *ProviderErr
-	LatencyMs int64
+	Text            string
+	ToolCalls       []ToolCallFrag
+	Usage           *Usage
+	Err             *ProviderErr
+	LatencyMs       int64
+	AlwaysToolCalls bool
+	calls           int
 }
 
 func (f *FakeProvider) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEvent, error) {
 	ch := make(chan StreamEvent, 16)
+	f.calls++
+	first := f.calls == 1
 	go func() {
 		defer close(ch)
 		if f.Err != nil {
@@ -22,9 +28,11 @@ func (f *FakeProvider) Stream(ctx context.Context, req ModelRequest) (<-chan Str
 		if f.Text != "" {
 			ch <- StreamEvent{Kind: "text_delta", Text: f.Text}
 		}
-		for _, tc := range f.ToolCalls {
-			tc := tc
-			ch <- StreamEvent{Kind: "tool_call_done", CallID: tc.CallID, ToolCall: &tc}
+		if first || f.AlwaysToolCalls {
+			for _, tc := range f.ToolCalls {
+				tc := tc
+				ch <- StreamEvent{Kind: "tool_call_done", CallID: tc.CallID, ToolCall: &tc}
+			}
 		}
 		if f.Usage != nil {
 			ch <- StreamEvent{Kind: "usage", Usage: f.Usage}
@@ -48,4 +56,4 @@ type FakeHub struct {
 }
 
 func (h *FakeHub) Get(providerID, model string) (Provider, error) { return h.P, nil }
-func (h *FakeHub) List() []Info { return []Info{{ID: "fake", Models: []string{"fake-1"}}} }
+func (h *FakeHub) List() []Info                                   { return []Info{{ID: "fake", Models: []string{"fake-1"}}} }

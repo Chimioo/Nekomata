@@ -38,7 +38,7 @@ func requiredScope(method string) Scope {
 		return ScopeExecProxy
 	case strings.HasPrefix(method, "thread/") && (strings.HasSuffix(method, "/list") || strings.HasSuffix(method, "/read") || strings.HasSuffix(method, "/search") || strings.HasSuffix(method, "/attach") || strings.HasSuffix(method, "/detach")):
 		return ScopeObserve
-	case method == "config/read" || method == "config/schema" || method == "system/info" || method == "system/doctor" || method == "system/usage" || method == "executor/list" || method == "skill/list" || method == "skill/read" || method == "hook/list" || method == "mcp/list" || method == "mcp/status":
+	case method == "config/read" || method == "config/schema" || method == "system/info" || method == "system/doctor" || method == "system/usage" || method == "system/requests" || method == "executor/list" || method == "skill/list" || method == "skill/read" || method == "hook/list" || method == "mcp/list" || method == "mcp/status" || method == "mcp/resource_list" || method == "mcp/resource_read" || method == "mcp/prompt_list" || method == "mcp/prompt_get":
 		return ScopeObserve
 	case strings.HasPrefix(method, "turn/") || method == "approval/respond" || strings.HasPrefix(method, "fs/") || strings.HasPrefix(method, "blob/") || strings.HasPrefix(method, "memory/write") || strings.HasPrefix(method, "memory/search") || method == "skill/read":
 		return ScopeChat

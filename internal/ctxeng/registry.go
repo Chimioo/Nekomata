@@ -26,11 +26,11 @@ func (r *Registry) Register(d domain.FragmentDef) error {
 }
 
 type RenderedFrag struct {
-	ID         string
-	Text       string
-	Role       domain.ModelRole
-	Placement  domain.Placement
-	CacheClass string
+	ID          string
+	Text        string
+	Role        domain.ModelRole
+	Placement   domain.Placement
+	CacheClass  string
 	TemplateVer int
 }
 

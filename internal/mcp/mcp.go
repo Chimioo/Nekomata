@@ -9,23 +9,31 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Server is one configured MCP endpoint (Plan 09 S2).
 // All fields are guarded by Manager.mu; Server carries no lock itself.
 type Server struct {
-	ID         string
-	Transport  string // stdio|http
-	URL        string
-	Command    string
-	Args       []string
-	Approval   string // ask|always_allow
-	ToolsAllow []string
-	ToolsDeny  []string
-	Enabled    bool
-	Status     string // disabled|starting|ready|auth_required|failed
-	toolCache  []ToolDef
-	wireToReal map[string]string
+	ID             string
+	Transport      string // stdio|http
+	URL            string
+	Command        string
+	Args           []string
+	Env            []string
+	CWD            string
+	Headers        map[string]string
+	StartupTimeout string
+	ToolTimeout    string
+	Approval       string // ask|always_allow
+	ToolsAllow     []string
+	ToolsDeny      []string
+	Enabled        bool
+	Status         string // disabled|starting|ready|auth_required|failed
+	toolCache      []ToolDef
+	resourceCache []ResourceDef
+	promptCache   []PromptDef
+	wireToReal    map[string]string
 }
 
 // ToolDef is one remote tool.
@@ -41,11 +49,51 @@ type Client interface {
 	CallTool(ctx context.Context, name string, args string) (string, error)
 }
 
+// ResourceDef is one remotely readable blob (Plan 09 §4: `@` reference or
+// on-demand resources/read; content is always wrapped as untrusted data).
+type ResourceDef struct {
+	URI         string
+	Name        string
+	Description string
+	MIME        string
+}
+
+// PromptDef is one slash-command template (Plan 09 §4: /mcp.server.prompt).
+type PromptDef struct {
+	Name        string
+	Description string
+	Args        []PromptArg
+}
+
+// PromptArg is one named prompt parameter.
+type PromptArg struct {
+	Name        string
+	Description string
+	Required    bool
+}
+
+// ResourceClient is optionally implemented by transports that support
+// resources/list + resources/read. Manager probes it via type assertion so
+// tool-only fakes keep working unchanged.
+type ResourceClient interface {
+	Client
+	ListResources(ctx context.Context) ([]ResourceDef, error)
+	ReadResource(ctx context.Context, uri string) (string, error)
+}
+
+// PromptClient is optionally implemented by transports that support
+// prompts/list + prompts/get (same backward-compatible probing).
+type PromptClient interface {
+	Client
+	ListPrompts(ctx context.Context) ([]PromptDef, error)
+	GetPrompt(ctx context.Context, name string, args string) (string, error)
+}
+
 // Manager owns server lifecycle + namespaced registry (Plan 09 S3-S4).
 type Manager struct {
-	mu      sync.Mutex
-	servers map[string]*Server
-	clients map[string]Client
+	mu         sync.Mutex
+	servers    map[string]*Server
+	clients    map[string]Client
 	generation int64 // bumped when any directory changes (new-Turn snapshot)
 }
 
@@ -108,13 +156,33 @@ func (m *Manager) Refresh(ctx context.Context) error {
 			continue
 		}
 		filtered := filterTools(tools, j.s.ToolsAllow, j.s.ToolsDeny)
+		// Resources/prompts are best-effort: tool-only transports and fakes
+		// simply do not implement them (Plan 09 §4, backward compatible).
+		var resources []ResourceDef
+		if rc, ok := j.c.(ResourceClient); ok {
+			if rlist, rerr := rc.ListResources(ctx); rerr == nil {
+				resources = rlist
+			}
+		}
+		var prompts []PromptDef
+		if pc, ok := j.c.(PromptClient); ok {
+			if plist, perr := pc.ListPrompts(ctx); perr == nil {
+				prompts = plist
+			}
+		}
 		m.mu.Lock()
-		changed := dirChanged(j.s.toolCache, filtered)
+		changed := dirChanged(j.s.toolCache, filtered) ||
+			resChanged(j.s.resourceCache, resources) ||
+			promptChanged(j.s.promptCache, prompts)
 		j.s.toolCache = filtered
+		j.s.resourceCache = resources
+		j.s.promptCache = prompts
 		for _, t := range filtered {
 			j.s.wireToReal[WireName(j.id, t.Name)] = t.Name
 		}
-		if changed { m.generation++ }
+		if changed {
+			m.generation++
+		}
 		j.s.Status = "ready"
 		m.mu.Unlock()
 	}
@@ -232,7 +300,286 @@ func (m *Manager) bumpGeneration() {
 }
 
 func dirChanged(a, b []ToolDef) bool {
-	if len(a) != len(b) { return true }
-	for i := range a { if a[i].Name != b[i].Name { return true } }
+	if len(a) != len(b) {
+		return true
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name {
+			return true
+		}
+	}
 	return false
+}
+
+func resChanged(a, b []ResourceDef) bool {
+	if len(a) != len(b) {
+		return true
+	}
+	for i := range a {
+		if a[i].URI != b[i].URI {
+			return true
+		}
+	}
+	return false
+}
+
+func promptChanged(a, b []PromptDef) bool {
+	if len(a) != len(b) {
+		return true
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name {
+			return true
+		}
+	}
+	return false
+}
+
+// NamespacedResource is one @-referenceable remote blob (Plan 09 §4).
+type NamespacedResource struct {
+	Server      string
+	URI         string
+	Name        string
+	Description string
+	MIME        string
+}
+
+// NamespacedPrompt is one slash-command template (/mcp.server.prompt).
+type NamespacedPrompt struct {
+	Server      string
+	Name        string
+	Description string
+	Args        []PromptArg
+}
+
+// Resources returns the merged per-server resource directory (name-sorted).
+func (m *Manager) Resources() []NamespacedResource {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []NamespacedResource
+	for _, s := range m.servers {
+		if !s.Enabled || s.Status != "ready" {
+			continue
+		}
+		for _, r := range s.resourceCache {
+			out = append(out, NamespacedResource{
+				Server: s.ID, URI: r.URI, Name: r.Name,
+				Description: r.Description, MIME: r.MIME,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Server != out[j].Server {
+			return out[i].Server < out[j].Server
+		}
+		return out[i].URI < out[j].URI
+	})
+	return out
+}
+
+// Prompts returns the merged per-server prompt directory (name-sorted).
+func (m *Manager) Prompts() []NamespacedPrompt {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []NamespacedPrompt
+	for _, s := range m.servers {
+		if !s.Enabled || s.Status != "ready" {
+			continue
+		}
+		for _, p := range s.promptCache {
+			out = append(out, NamespacedPrompt{
+				Server: s.ID, Name: p.Name,
+				Description: p.Description, Args: p.Args,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Server != out[j].Server {
+			return out[i].Server < out[j].Server
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// ReadResource fetches one resource body via the owning server. Output is
+// wrapped as untrusted data (Plan 09 §7: same EscapeFragment treatment as
+// tool results).
+func (m *Manager) ReadResource(ctx context.Context, server, uri string) (string, error) {
+	m.mu.Lock()
+	s, ok := m.servers[server]
+	c := m.clients[server]
+	m.mu.Unlock()
+	if !ok || s == nil {
+		return "", fmt.Errorf("mcp server not found: %s", server)
+	}
+	if !s.Enabled || s.Status != "ready" {
+		return "", fmt.Errorf("mcp server unavailable: %s", server)
+	}
+	rc, ok := c.(ResourceClient)
+	if !ok || rc == nil {
+		return "", fmt.Errorf("mcp server has no resources: %s", server)
+	}
+	out, err := rc.ReadResource(ctx, uri)
+	if err != nil {
+		return "", err
+	}
+	return safeFragment(out), nil
+}
+
+// GetPrompt renders one prompt template via the owning server. Output is
+// wrapped as untrusted data (Plan 09 §7).
+func (m *Manager) GetPrompt(ctx context.Context, server, name, args string) (string, error) {
+	m.mu.Lock()
+	s, ok := m.servers[server]
+	c := m.clients[server]
+	m.mu.Unlock()
+	if !ok || s == nil {
+		return "", fmt.Errorf("mcp server not found: %s", server)
+	}
+	if !s.Enabled || s.Status != "ready" {
+		return "", fmt.Errorf("mcp server unavailable: %s", server)
+	}
+	pc, ok := c.(PromptClient)
+	if !ok || pc == nil {
+		return "", fmt.Errorf("mcp server has no prompts: %s", server)
+	}
+	out, err := pc.GetPrompt(ctx, name, args)
+	if err != nil {
+		return "", err
+	}
+	return safeFragment(out), nil
+}
+
+// StartAll lazily connects every enabled configured server whose client is
+// absent, then refreshes the tool directory (Plan 09 §3).
+func (m *Manager) StartAll(ctx context.Context) error {
+	m.mu.Lock()
+	type job struct {
+		id string
+		s  Server
+	}
+	var jobs []job
+	for id, s := range m.servers {
+		if _, ok := m.clients[id]; ok {
+			continue
+		}
+		if !s.Enabled {
+			continue
+		}
+		jobs = append(jobs, job{id, *s})
+	}
+	m.mu.Unlock()
+	for _, j := range jobs {
+		m.SetStatus(j.id, "starting")
+		timeout := parseDuration(j.s.StartupTimeout, 10*time.Second)
+		var client Client
+		var err error
+		if j.s.Command != "" {
+			client, err = StartStdio(ctx, j.s.Command, j.s.Args, j.s.Env, j.s.CWD, timeout)
+		} else if j.s.URL != "" {
+			client = &HTTPClient{URL: j.s.URL, Headers: j.s.Headers, Timeout: parseDuration(j.s.ToolTimeout, 60*time.Second)}
+		} else {
+			err = fmt.Errorf("mcp %s: no command/url", j.id)
+		}
+		if err != nil {
+			m.SetStatus(j.id, "failed")
+			continue
+		}
+		m.mu.Lock()
+		m.clients[j.id] = client
+		m.mu.Unlock()
+	}
+	return m.Refresh(ctx)
+}
+
+func parseDuration(s string, def time.Duration) time.Duration {
+	if s == "" {
+		return def
+	}
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return d
+	}
+	return def
+}
+
+// Servers reports status for NMP mcp/list (Plan 09 §3).
+func (m *Manager) Servers() []map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]map[string]any, 0, len(m.servers))
+	for id, s := range m.servers {
+		out = append(out, map[string]any{
+			"server": id, "transport": s.Transport, "status": s.Status,
+			"enabled": s.Enabled, "approval": s.Approval,
+			"tools": len(s.toolCache),
+			"resources": len(s.resourceCache), "prompts": len(s.promptCache),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i]["server"].(string) < out[j]["server"].(string) })
+	return out
+}
+
+// GetDriver returns the client for a server (restart/test bridges).
+func (m *Manager) GetDriver(id string) (Client, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.clients[id]
+	return c, ok
+}
+
+// SetClient replaces a server's driver and marks it restarting.
+func (m *Manager) SetClient(id string, c Client) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.servers[id]
+	if !ok {
+		return fmt.Errorf("mcp server not found: %s", id)
+	}
+	m.clients[id] = c
+	s.Status = "starting"
+	s.toolCache = nil
+	s.wireToReal = map[string]string{}
+	return nil
+}
+
+// Restart marks a server for lazy re-initialization (Plan 09 §3).
+func (m *Manager) Restart(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.servers[id]
+	if !ok {
+		return fmt.Errorf("mcp server not found: %s", id)
+	}
+	s.Status = "starting"
+	s.toolCache = nil
+	s.wireToReal = map[string]string{}
+	delete(m.clients, id)
+	m.generation++
+	return nil
+}
+
+// Call invokes one namespaced MCP tool with fragment-safe output (Plan 09 §7).
+func (m *Manager) Call(ctx context.Context, wire string, args string) (string, error) {
+	server, real, ok := m.RealName(wire)
+	if !ok {
+		return "", fmt.Errorf("unknown mcp tool: %s", wire)
+	}
+	m.mu.Lock()
+	c := m.clients[server]
+	m.mu.Unlock()
+	if c == nil {
+		return "", fmt.Errorf("mcp server unavailable: %s", server)
+	}
+	out, err := c.CallTool(ctx, real, args)
+	if err != nil {
+		return "", err
+	}
+	return safeFragment(out), nil
+}
+
+func safeFragment(s string) string {
+	s = strings.ReplaceAll(s, "<nekomata:", "<nekomata&#58;")
+	s = strings.ReplaceAll(s, "</nekomata", "</nekomata&#58;")
+	return s
 }

@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"testing"
 )
 
@@ -52,8 +53,10 @@ func TestReviewMode(t *testing.T) {
 func TestArchiveSweep(t *testing.T) {
 	s := NewService()
 	e, _ := s.Write(ScopeSession, "t1", "fact", "old fact xyz")
-	e.LastUsed = 1
-	e.CreatedAt = 1
+	_ = s.Update(context.Background(), e.ID, func(x *Entry) {
+		x.LastUsed = 1
+		x.CreatedAt = 1
+	})
 	if n := s.SweepArchives(30); n != 1 {
 		t.Fatalf("expected 1 archived, got %d", n)
 	}

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"testing"
+	"time"
 
 	"nekomata/api"
 	"nekomata/internal/agent"
@@ -37,12 +38,21 @@ func TestDispatchFlow(t *testing.T) {
 	if rpcErr != nil {
 		t.Fatalf("turn failed: %v", rpcErr)
 	}
-	res4, rpcErr := gw.Dispatch(ctx, "c1", api.Request{JSONRPC: "2.0", ID: "4", Method: "thread/read", Params: map[string]any{"thread_id": th.ID}})
-	if rpcErr != nil {
-		t.Fatalf("read failed: %v", rpcErr)
+	// turn/start is asynchronous over NMP (events stream separately); poll read.
+	var items []api.Item
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		res4, rpcErr := gw.Dispatch(ctx, "c1", api.Request{JSONRPC: "2.0", ID: "4", Method: "thread/read", Params: map[string]any{"thread_id": th.ID}})
+		if rpcErr != nil {
+			t.Fatalf("read failed: %v", rpcErr)
+		}
+		m := res4.(map[string]any)
+		items = m["items"].([]api.Item)
+		if len(items) >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	m := res4.(map[string]any)
-	items := m["items"].([]api.Item)
 	if len(items) < 2 {
 		t.Fatalf("expected >=2 items, got %d", len(items))
 	}

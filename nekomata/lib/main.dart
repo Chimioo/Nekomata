@@ -1,121 +1,542 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import 'nmp_client.dart';
+
 void main() {
-  runApp(const MyApp());
+  runApp(const NekomataApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class NekomataApp extends StatelessWidget {
+  const NekomataApp({super.key});
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'Nekomata',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6C5CE7)),
+        useMaterial3: true,
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      home: const EndpointPage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class EndpointPage extends StatefulWidget {
+  const EndpointPage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<EndpointPage> createState() => _EndpointPageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _EndpointPageState extends State<EndpointPage> {
+  final _host = TextEditingController(text: '127.0.0.1');
+  final _port = TextEditingController(text: '7788');
+  bool _ws = false;
+  bool _busy = false;
+  String _status = 'disconnected';
+  String? _error;
 
-  void _incrementCounter() {
+  @override
+  void dispose() {
+    _host.dispose();
+    _port.dispose();
+    super.dispose();
+  }
+
+  Future<void> _connect() async {
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _busy = true;
+      _error = null;
     });
+    final client = NmpClient(
+      host: _host.text.trim(),
+      port: int.tryParse(_port.text.trim()) ?? 7788,
+      useWebSocket: _ws,
+    );
+    try {
+      await client.connect();
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ThreadsPage(client: client),
+      ));
+      setState(() => _status = 'disconnected');
+    } catch (e) {
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
+    return Scaffold(
+      appBar: AppBar(title: const Text('Nekomata')),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: ListView(
+            padding: const EdgeInsets.all(24),
+            shrinkWrap: true,
+            children: [
+              const Text('Connect to a Core', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              Text(_status, style: TextStyle(color: Theme.of(context).colorScheme.outline)),
+              const SizedBox(height: 24),
+              TextField(
+                controller: _host,
+                decoration: const InputDecoration(labelText: 'Host', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _port,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Port', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                value: _ws,
+                onChanged: (v) => setState(() => _ws = v),
+                title: const Text('Use WebSocket (/nmp)'),
+                contentPadding: EdgeInsets.zero,
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _busy ? null : _connect,
+                icon: _busy
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.link),
+                label: Text(_busy ? 'Connecting…' : 'Connect'),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 16),
+                Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ThreadsPage extends StatefulWidget {
+  const ThreadsPage({super.key, required this.client});
+  final NmpClient client;
+
+  @override
+  State<ThreadsPage> createState() => _ThreadsPageState();
+}
+
+class _ThreadsPageState extends State<ThreadsPage> {
+  List<Map<String, dynamic>> _threads = [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.client.request('thread/list', {'limit': 100});
+      final list = (res['threads'] as List? ?? [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      setState(() => _threads = list);
+    } catch (e) {
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _create() async {
+    try {
+      final th = await widget.client.request('thread/create', {'project_id': 'default', 'title': 'New thread'});
+      await _open(th);
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> _open(Map<String, dynamic> th) async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ChatPage(client: widget.client, thread: th),
+    ));
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Threads')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _create,
+        icon: const Icon(Icons.add),
+        label: const Text('New thread'),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(child: Text(_error!))
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView.separated(
+                    itemCount: _threads.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (context, i) {
+                      final t = _threads[i];
+                      return ListTile(
+                        leading: const Icon(Icons.chat_bubble_outline),
+                        title: Text(t['title']?.toString() ?? 'untitled'),
+                        subtitle: Text('seq ${t['last_seq']} · ${t['project_id']}'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _open(t),
+                      );
+                    },
+                  ),
+                ),
+    );
+  }
+}
+
+class ChatPage extends StatefulWidget {
+  const ChatPage({super.key, required this.client, required this.thread});
+  final NmpClient client;
+  final Map<String, dynamic> thread;
+
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+  final List<Map<String, dynamic>> _items = [];
+  final Map<String, String> _streaming = {};
+  StreamSubscription? _sub;
+  bool _busy = false;
+  String? _error;
+
+  String get _threadId => widget.thread['id'].toString();
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.client.events.listen(_onEvent);
+    _openThread();
+  }
+
+  Future<void> _openThread() async {
+    try {
+      await widget.client.request('thread/attach', {'thread_id': _threadId, 'after_seq': 0, 'limit': 500});
+      final res = await widget.client.request('thread/read', {'thread_id': _threadId, 'after_seq': 0, 'limit': 1000});
+      final list = (res['items'] as List? ?? [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      setState(() => _items
+        ..clear()
+        ..addAll(list));
+      _scrollDown();
+    } catch (e) {
+      setState(() => _error = e.toString());
+    }
+  }
+
+  void _onEvent(Map<String, dynamic> e) {
+    final method = e['__method']?.toString();
+    final tid = e['thread_id']?.toString();
+    if (tid != null && tid.isNotEmpty && tid != _threadId) return;
+    switch (method) {
+      case 'item/delta':
+        final id = e['item_id']?.toString();
+        final delta = e['delta']?.toString();
+        if (id != null && delta != null) {
+          setState(() => _streaming[id] = (_streaming[id] ?? '') + delta);
+          _scrollDown();
+        }
+        break;
+      case 'item/completed':
+        final item = (e['item'] as Map?)?.cast<String, dynamic>();
+        if (item != null) {
+          setState(() {
+            _streaming.remove(item['id']);
+            _items.add(item);
+          });
+          _scrollDown();
+        }
+        break;
+      case 'turn/started':
+        setState(() => _busy = true);
+        break;
+      case 'turn/completed':
+      case 'turn/failed':
+        setState(() {
+          _busy = false;
+          _streaming.clear();
+        });
+        break;
+      case 'approval/request':
+        if (tid == null || tid.isEmpty || tid == _threadId) {
+          _showApproval(e);
+        }
+        break;
+      case 'notification/message':
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e['text']?.toString() ?? '')),
+          );
+        }
+        break;
+    }
+  }
+
+  Future<void> _showApproval(Map<String, dynamic> e) async {
+    final id = e['approval_id']?.toString();
+    if (id == null) return;
+    final allow = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text('Approve ${e['kind'] ?? e['tool'] ?? 'action'}?'),
+        content: Text(e['summary']?.toString() ?? jsonPreview(e)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Deny')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow')),
+        ],
+      ),
+    );
+    await widget.client.request('approval/respond', {
+      'approval_id': id,
+      'decision': (allow ?? false) ? 'allow' : 'deny',
+    });
+  }
+
+  String jsonPreview(Map<String, dynamic> e) =>
+      e.entries.where((x) => x.key != '__method').map((x) => '${x.key}: ${x.value}').join('\n');
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _busy) return;
+    _input.clear();
+    try {
+      await widget.client.request('turn/start', {'thread_id': _threadId, 'message': text});
+      setState(() => _busy = true);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+    _scrollDown();
+  }
+
+  Future<void> _interrupt() async {
+    try {
+      await widget.client.request('turn/interrupt', {'thread_id': _threadId});
+    } catch (_) {}
+  }
+
+  void _scrollDown() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(_scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+        title: Text(widget.thread['title']?.toString() ?? 'Thread'),
+        actions: [
+          if (_busy)
+            IconButton(onPressed: _interrupt, icon: const Icon(Icons.stop_circle_outlined), tooltip: 'Interrupt'),
+        ],
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+      body: Column(
+        children: [
+          if (_error != null)
+            MaterialBanner(content: Text(_error!), actions: [
+              TextButton(onPressed: () => setState(() => _error = null), child: const Text('Dismiss')),
+            ]),
+          Expanded(
+            child: ListView.builder(
+              controller: _scroll,
+              padding: const EdgeInsets.all(12),
+              itemCount: _items.length + _streaming.length,
+              itemBuilder: (context, i) {
+                if (i >= _items.length) {
+                  final entry = _streaming.entries.elementAt(i - _items.length);
+                  return _Bubble(
+                    kind: 'assistant_message',
+                    text: entry.value,
+                    pending: true,
+                  );
+                }
+                return _buildItem(_items[i]);
+              },
             ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      minLines: 1,
+                      maxLines: 5,
+                      decoration: InputDecoration(
+                        hintText: _busy ? 'Agent is working…' : 'Message Nekomata',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onSubmitted: (_) => _send(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _busy ? null : _send,
+                    icon: const Icon(Icons.send),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildItem(Map<String, dynamic> item) {
+    final kind = item['kind']?.toString() ?? 'unknown';
+    final payload = (item['payload'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+    switch (kind) {
+      case 'user_message':
+        return _Bubble(kind: kind, text: payload['text']?.toString() ?? '', mine: true);
+      case 'assistant_message':
+        return _Bubble(kind: kind, text: payload['text']?.toString() ?? '');
+      case 'steering':
+        return _Bubble(kind: kind, text: '↪ ${payload['text']}', mine: true);
+      case 'reasoning':
+        return _CollapsibleCard(title: 'Reasoning', child: Text(payload['text']?.toString() ?? ''));
+      case 'tool_call':
+        return _CollapsibleCard(
+          title: 'Tool call · ${payload['name']}',
+          child: SelectableText(payload['args_json']?.toString() ?? ''),
+        );
+      case 'tool_result':
+        final ok = payload['ok'] == true;
+        final body = ok ? (payload['text']?.toString() ?? '') : (payload['error']?.toString() ?? 'failed');
+        return _CollapsibleCard(
+          title: '${ok ? '✓' : '✗'} ${payload['name']}',
+          child: SelectableText(body),
+        );
+      case 'notice':
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(payload['text']?.toString() ?? '',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Theme.of(context).colorScheme.outline, fontSize: 12)),
+        );
+      case 'compaction':
+        return _CollapsibleCard(
+          title: 'Compacted history (${payload['variant'] ?? 'summary'})',
+          child: SelectableText(payload['summary']?.toString() ?? ''),
+        );
+      case 'turn_stats':
+        final tokens = payload['tokens'] as Map? ?? {};
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            'tokens in ${tokens['in']} · out ${tokens['out']} · steps ${payload['steps']}',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Theme.of(context).colorScheme.outline, fontSize: 11),
+          ),
+        );
+      case 'environment_context':
+      case 'memory_injection':
+      case 'hook_injection':
+      case 'system_reminder':
+        return const SizedBox.shrink();
+      default:
+        return _CollapsibleCard(title: kind, child: SelectableText(payload.toString()));
+    }
+  }
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.kind, required this.text, this.mine = false, this.pending = false});
+  final String kind;
+  final String text;
+  final bool mine;
+  final bool pending;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        constraints: const BoxConstraints(maxWidth: 620),
+        decoration: BoxDecoration(
+          color: mine ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(child: SelectableText(text)),
+            if (pending) ...[
+              const SizedBox(width: 8),
+              const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+            ],
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
+    );
+  }
+}
+
+class _CollapsibleCard extends StatelessWidget {
+  const _CollapsibleCard({required this.title, required this.child});
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: ExpansionTile(
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        children: [Align(alignment: Alignment.centerLeft, child: child)],
       ),
     );
   }

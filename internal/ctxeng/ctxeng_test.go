@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"nekomata/internal/domain"
-	"nekomata/internal/provider"
 	"nekomata/internal/store"
 )
 
@@ -17,15 +16,18 @@ func TestBuildRequestFilterAndMerge(t *testing.T) {
 		{ID: "3", Seq: 3, Kind: domain.KindNotice, Origin: domain.OriginSystem, ModelRole: domain.RoleNone, Vis: 2, Status: "completed", Payload: map[string]any{"level": "info", "text": "n"}},
 		{ID: "4", Seq: 4, Kind: domain.KindToolCall, Origin: domain.OriginModel, ModelRole: domain.RoleAssistant, Vis: 3, Status: "completed", Payload: map[string]any{"name": "t", "args_json": "{}", "call_id": "c1"}},
 	}
-	req, err := e.BuildRequest("th", items, provider.ModelCaps{})
+	req, err := e.BuildRequest("th", items, BuildOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(req.Messages) != 2 {
-		t.Fatalf("expected 2 wire msgs (merged user + tool), got %d", len(req.Messages))
+	if len(req.Messages) != 3 {
+		t.Fatalf("expected 3 wire msgs (merged user + call + repaired result), got %d", len(req.Messages))
 	}
 	if req.Messages[0].Text != "a\n\nb" {
 		t.Fatalf("merge failed: %q", req.Messages[0].Text)
+	}
+	if req.Messages[2].ToolResult == nil || req.Messages[2].ToolResult.OK {
+		t.Fatalf("orphan tool_call should get interrupted result: %+v", req.Messages[2])
 	}
 }
 

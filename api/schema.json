@@ -1,0 +1,687 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "errorCodes": [
+    {
+      "code": -32000,
+      "kind": "internal",
+      "retryable": true
+    },
+    {
+      "code": -32001,
+      "kind": "auth",
+      "retryable": false
+    },
+    {
+      "code": -32002,
+      "kind": "scope",
+      "retryable": false
+    },
+    {
+      "code": -32003,
+      "kind": "not_found",
+      "retryable": false
+    },
+    {
+      "code": -32004,
+      "kind": "conflict",
+      "retryable": false
+    },
+    {
+      "code": -32005,
+      "kind": "rate_limited",
+      "retryable": true
+    },
+    {
+      "code": -32006,
+      "kind": "provider",
+      "retryable": true
+    },
+    {
+      "code": -32007,
+      "kind": "invalid_config",
+      "retryable": false
+    },
+    {
+      "code": -32600,
+      "kind": "invalid_config",
+      "retryable": false
+    },
+    {
+      "code": -32601,
+      "kind": "invalid_config",
+      "retryable": false
+    },
+    {
+      "code": -32602,
+      "kind": "invalid_config",
+      "retryable": false
+    }
+  ],
+  "events": [
+    "item/delta",
+    "item/snapshot",
+    "item/completed",
+    "turn/started",
+    "turn/completed",
+    "turn/failed",
+    "approval/request",
+    "elicit/request",
+    "approval/resolved",
+    "thread/updated",
+    "mcp/status",
+    "mcp/oauth",
+    "notification/message",
+    "presence/update"
+  ],
+  "limits": {
+    "max_frame_bytes": 16777216,
+    "max_params_bytes": 4194304,
+    "max_blob_chunk_bytes": 1048576,
+    "heartbeat_ms": 15000,
+    "heartbeat_miss": 3
+  },
+  "methods": {
+    "approval/respond": {
+      "scope": "chat"
+    },
+    "authenticate": {
+      "scope": "none"
+    },
+    "authenticate/challenge": {
+      "scope": "none"
+    },
+    "blob/get": {
+      "scope": "chat"
+    },
+    "blob/put": {
+      "scope": "chat"
+    },
+    "config/read": {
+      "scope": "observe"
+    },
+    "config/schema": {
+      "scope": "observe"
+    },
+    "config/write": {
+      "scope": "admin"
+    },
+    "device/confirm": {
+      "scope": "chat"
+    },
+    "device/pair": {
+      "scope": "none"
+    },
+    "elicit/respond": {
+      "scope": "chat"
+    },
+    "executor/run": {
+      "scope": "chat"
+    },
+    "fs/read": {
+      "scope": "chat"
+    },
+    "fs/write": {
+      "scope": "chat"
+    },
+    "hook/list": {
+      "scope": "observe"
+    },
+    "initialize": {
+      "scope": "none"
+    },
+    "mcp/call": {
+      "scope": "admin"
+    },
+    "mcp/list": {
+      "scope": "observe"
+    },
+    "mcp/prompt_get": {
+      "scope": "observe"
+    },
+    "mcp/prompt_list": {
+      "scope": "observe"
+    },
+    "mcp/resource_list": {
+      "scope": "observe"
+    },
+    "mcp/resource_read": {
+      "scope": "observe"
+    },
+    "memory/search": {
+      "scope": "chat"
+    },
+    "memory/write": {
+      "scope": "chat"
+    },
+    "provider/list": {
+      "scope": "observe"
+    },
+    "provider/setSecret": {
+      "scope": "admin"
+    },
+    "provider/test": {
+      "scope": "admin"
+    },
+    "skill/list": {
+      "scope": "observe"
+    },
+    "system/config": {
+      "scope": "chat"
+    },
+    "system/info": {
+      "scope": "observe"
+    },
+    "thread/attach": {
+      "scope": "observe"
+    },
+    "thread/create": {
+      "scope": "chat"
+    },
+    "thread/fork": {
+      "scope": "chat"
+    },
+    "thread/list": {
+      "scope": "observe"
+    },
+    "thread/read": {
+      "scope": "observe"
+    },
+    "thread/updated": {
+      "scope": "chat"
+    },
+    "turn/interrupt": {
+      "scope": "chat"
+    },
+    "turn/start": {
+      "scope": "chat"
+    },
+    "turn/steer": {
+      "scope": "chat"
+    }
+  },
+  "protocol": "nmp/1.0",
+  "title": "NMP",
+  "types": {
+    "AttachParams": {
+      "properties": {
+        "after_seq": {
+          "type": "integer"
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "after_seq"
+      ],
+      "type": "object"
+    },
+    "AttachResult": {
+      "properties": {
+        "caught_up": {
+          "type": "boolean"
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "last_seq": {
+          "type": "integer"
+        },
+        "replayed": {
+          "type": "integer"
+        },
+        "thread": {
+          "properties": {
+            "archived": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "fork_at_seq": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "last_seq": {
+              "type": "integer"
+            },
+            "memory_mode": {
+              "type": "string"
+            },
+            "overrides": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "parent_thread_id": {
+              "type": "string"
+            },
+            "profile": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "project_id",
+            "title",
+            "last_seq",
+            "archived",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "thread",
+        "last_seq",
+        "replayed"
+      ],
+      "type": "object"
+    },
+    "ErrorData": {
+      "properties": {
+        "details": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "type": "integer"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "retryable"
+      ],
+      "type": "object"
+    },
+    "InitializeParams": {
+      "properties": {
+        "capabilities": {
+          "properties": {
+            "images": {
+              "type": "boolean"
+            },
+            "mcpApps": {
+              "type": "boolean"
+            },
+            "mcp_apps": {
+              "type": "boolean"
+            },
+            "notifications": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "client": {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "version",
+            "platform"
+          ],
+          "type": "object"
+        },
+        "protocol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "client",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "properties": {
+        "capabilities": {
+          "properties": {
+            "executors": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "features": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "sandbox": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sandbox",
+            "executors",
+            "features"
+          ],
+          "type": "object"
+        },
+        "limits": {
+          "properties": {
+            "heartbeat_miss": {
+              "type": "integer"
+            },
+            "heartbeat_ms": {
+              "type": "integer"
+            },
+            "max_blob_chunk_bytes": {
+              "type": "integer"
+            },
+            "max_frame_bytes": {
+              "type": "integer"
+            },
+            "max_params_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "max_frame_bytes",
+            "max_params_bytes",
+            "max_blob_chunk_bytes",
+            "heartbeat_ms",
+            "heartbeat_miss"
+          ],
+          "type": "object"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "server": {
+          "properties": {
+            "platform": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "platform"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "protocol",
+        "server",
+        "capabilities",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "properties": {
+        "anchor_after": {
+          "type": "boolean"
+        },
+        "anchor_seq": {
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "model_role": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "provider_data": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "superseded_by": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "vis": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "thread_id",
+        "seq",
+        "kind",
+        "origin",
+        "model_role",
+        "vis",
+        "status",
+        "payload",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "Limits": {
+      "properties": {
+        "heartbeat_miss": {
+          "type": "integer"
+        },
+        "heartbeat_ms": {
+          "type": "integer"
+        },
+        "max_blob_chunk_bytes": {
+          "type": "integer"
+        },
+        "max_frame_bytes": {
+          "type": "integer"
+        },
+        "max_params_bytes": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_frame_bytes",
+        "max_params_bytes",
+        "max_blob_chunk_bytes",
+        "heartbeat_ms",
+        "heartbeat_miss"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "jsonrpc": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "jsonrpc"
+      ],
+      "type": "object"
+    },
+    "Response": {
+      "properties": {
+        "error": {
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "data": {
+              "properties": {
+                "details": {
+                  "additionalProperties": {},
+                  "type": "object"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "retry_after_ms": {
+                  "type": "integer"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "retryable"
+              ],
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "jsonrpc": {
+          "type": "string"
+        },
+        "result": {}
+      },
+      "required": [
+        "jsonrpc",
+        "id"
+      ],
+      "type": "object"
+    },
+    "SearchHit": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "seq",
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Thread": {
+      "properties": {
+        "archived": {
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "fork_at_seq": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "last_seq": {
+          "type": "integer"
+        },
+        "memory_mode": {
+          "type": "string"
+        },
+        "overrides": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "parent_thread_id": {
+          "type": "string"
+        },
+        "profile": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "project_id",
+        "title",
+        "last_seq",
+        "archived",
+        "created_at",
+        "updated_at"
+      ],
+      "type": "object"
+    }
+  }
+}

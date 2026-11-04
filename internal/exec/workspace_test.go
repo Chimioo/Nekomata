@@ -27,3 +27,16 @@ func TestResolveEscape(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveSymlinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	ws := WorkspaceSession{Roots: []string{dir}}
+	if _, err := ws.Resolve("link/evil"); err == nil {
+		t.Fatal("symlink escape must be rejected")
+	}
+}

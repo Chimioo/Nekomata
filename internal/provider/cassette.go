@@ -4,9 +4,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
-	"io"
 	"strings"
 	"sync"
 )
@@ -93,4 +93,3 @@ func min(a, b int) int {
 	}
 	return b
 }
-

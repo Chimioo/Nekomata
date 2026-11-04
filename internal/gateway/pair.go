@@ -43,14 +43,14 @@ type QRInfo struct {
 // PairManager owns codes, nonces and the device registry.
 // Persistence to devices table lands with the sqlite backend (M2).
 type PairManager struct {
-	mu       sync.Mutex
-	coreID   string
-	edPriv   ed25519.PrivateKey
+	mu        sync.Mutex
+	coreID    string
+	edPriv    ed25519.PrivateKey
 	noisePriv *ecdh.PrivateKey
-	codes    map[string]*PairCode
-	nonces   map[string]int64 // nonce b64 -> expiry
-	devices  map[string]*Device
-	now func() time.Time
+	codes     map[string]*PairCode
+	nonces    map[string]int64 // nonce b64 -> expiry
+	devices   map[string]*Device
+	now       func() time.Time
 }
 
 func NewPairManager(coreID string) (*PairManager, error) {

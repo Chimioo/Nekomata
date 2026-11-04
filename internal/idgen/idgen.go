@@ -136,4 +136,3 @@ func Valid(s string) bool {
 	_, err := Parse(s)
 	return err == nil
 }
-

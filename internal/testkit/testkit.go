@@ -59,4 +59,3 @@ func itoa(v int64) string {
 
 // Time helpers.
 func FixedTime() time.Time { return time.UnixMilli(1700000000000).UTC() }
-

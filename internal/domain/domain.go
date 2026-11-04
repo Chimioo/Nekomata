@@ -2,8 +2,8 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"nekomata/internal/idgen"
@@ -46,14 +46,14 @@ type Thread struct {
 }
 
 type Turn struct {
-	ID        string  `json:"id"`
-	ThreadID  string  `json:"thread_id"`
-	Status    string  `json:"status"`
-	Step      int     `json:"step"`
-	StartedAt int64   `json:"started_at"`
-	EndedAt   *int64  `json:"ended_at,omitempty"`
-	SeqStart  *int64  `json:"seq_start,omitempty"`
-	SeqEnd    *int64  `json:"seq_end,omitempty"`
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id"`
+	Status    string `json:"status"`
+	Step      int    `json:"step"`
+	StartedAt int64  `json:"started_at"`
+	EndedAt   *int64 `json:"ended_at,omitempty"`
+	SeqStart  *int64 `json:"seq_start,omitempty"`
+	SeqEnd    *int64 `json:"seq_end,omitempty"`
 }
 
 type Origin string
@@ -106,24 +106,24 @@ type Item struct {
 }
 
 const (
-	KindUserMessage         = "user_message"
-	KindSteering            = "steering"
-	KindAssistantMessage    = "assistant_message"
-	KindReasoning           = "reasoning"
-	KindToolCall            = "tool_call"
-	KindToolResult          = "tool_result"
-	KindCompaction          = "compaction"
-	KindMemoryInjection     = "memory_injection"
-	KindEnvironmentContext  = "environment_context"
-	KindHookInjection       = "hook_injection"
-	KindSystemReminder      = "system_reminder"
-	KindNotice              = "notice"
-	KindApprovalRecord      = "approval_record"
-	KindHookRun             = "hook_run"
-	KindTurnStats           = "turn_stats"
-	KindSkillUsed           = "skill_used"
-	KindCheckpoint          = "checkpoint"
-	KindBranchMarker        = "branch_marker"
+	KindUserMessage        = "user_message"
+	KindSteering           = "steering"
+	KindAssistantMessage   = "assistant_message"
+	KindReasoning          = "reasoning"
+	KindToolCall           = "tool_call"
+	KindToolResult         = "tool_result"
+	KindCompaction         = "compaction"
+	KindMemoryInjection    = "memory_injection"
+	KindEnvironmentContext = "environment_context"
+	KindHookInjection      = "hook_injection"
+	KindSystemReminder     = "system_reminder"
+	KindNotice             = "notice"
+	KindApprovalRecord     = "approval_record"
+	KindHookRun            = "hook_run"
+	KindTurnStats          = "turn_stats"
+	KindSkillUsed          = "skill_used"
+	KindCheckpoint         = "checkpoint"
+	KindBranchMarker       = "branch_marker"
 )
 
 type kindSpec struct {
@@ -225,7 +225,126 @@ func ValidateItem(it Item) error {
 	if it.AnchorAfter && it.Kind != KindCompaction {
 		return fmt.Errorf("anchor_after only allowed on compaction")
 	}
+	if it.Status == "in_progress" && it.SupersededBy != nil {
+		return fmt.Errorf("in_progress item cannot be superseded")
+	}
+	if it.ModelRole == RoleNone && it.Vis&int(VisModel) != 0 {
+		return fmt.Errorf("model_role empty but vis marks MODEL")
+	}
+	if it.Kind == KindToolResult {
+		errText, _ := it.Payload["error"].(string)
+		text, _ := it.Payload["text"].(string)
+		if errText != "" && text != "" {
+			return fmt.Errorf("tool_result: error and text are mutually exclusive")
+		}
+		if ok, _ := it.Payload["ok"].(bool); !ok && errText == "" {
+			return fmt.Errorf("tool_result: failed result requires error")
+		}
+	}
+	if it.Kind == KindCompaction {
+		if err := validateCompaction(it); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateCompaction(it Item) error {
+	covers, ok := it.Payload["covers"].([]any)
+	if !ok {
+		if cov, ok2 := it.Payload["covers"].([]int64); ok2 {
+			covers = make([]any, len(cov))
+			for i, v := range cov {
+				covers[i] = v
+			}
+		} else {
+			return fmt.Errorf("compaction.covers must be [from,to]")
+		}
+	}
+	if len(covers) != 2 {
+		return fmt.Errorf("compaction.covers must be [from,to]")
+	}
+	from, ok1 := toInt64(covers[0])
+	to, ok2 := toInt64(covers[1])
+	if !ok1 || !ok2 || from <= 0 || to < from {
+		return fmt.Errorf("compaction.covers invalid: %v", covers)
+	}
+	anchor, ok := toInt64(it.Payload["anchor_seq"])
+	if !ok || anchor != to {
+		return fmt.Errorf("compaction.anchor_seq must equal covers[1]")
+	}
+	if it.AnchorSeq == nil || *it.AnchorSeq != to {
+		return fmt.Errorf("compaction item.AnchorSeq must equal covers[1]")
+	}
+	return nil
+}
+
+func toInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	}
+	return 0, false
+}
+
+// ValidateTransition enforces append-only history: only in_progress -> terminal
+// and the single compaction.payload.reverted false->true exception (Plan 02 §3).
+func ValidateTransition(old, new Item) error {
+	if old.ID != new.ID {
+		return fmt.Errorf("transition: id changed")
+	}
+	if old.Status == new.Status {
+		if old.Kind == KindCompaction {
+			oldRev, _ := old.Payload["reverted"].(bool)
+			newRev, _ := new.Payload["reverted"].(bool)
+			if !oldRev && newRev {
+				return nil
+			}
+		}
+		return fmt.Errorf("transition: status unchanged")
+	}
+	switch old.Status {
+	case "in_progress":
+		switch new.Status {
+		case "completed", "failed", "cancelled", "interrupted":
+			return nil
+		}
+		return fmt.Errorf("transition: invalid %s -> %s", old.Status, new.Status)
+	case "completed", "failed", "cancelled", "interrupted":
+		return fmt.Errorf("transition: terminal state %s is immutable", old.Status)
+	}
+	return fmt.Errorf("transition: unknown old status %s", old.Status)
+}
+
+// IsUserAuthored reports whether the item's content came from the user.
+func IsUserAuthored(it Item) bool { return it.Origin == OriginUser }
+
+// CoveredBy returns items covered by a compaction payload's closed [from,to].
+func CoveredBy(items []Item, p map[string]any) []Item {
+	covers, _ := p["covers"].([]any)
+	if len(covers) != 2 {
+		if c, ok := p["covers"].([]int64); ok && len(c) == 2 {
+			covers = []any{c[0], c[1]}
+		} else {
+			return nil
+		}
+	}
+	from, ok1 := toInt64(covers[0])
+	to, ok2 := toInt64(covers[1])
+	if !ok1 || !ok2 {
+		return nil
+	}
+	var out []Item
+	for _, it := range items {
+		if it.Seq >= from && it.Seq <= to {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func validatePayload(kind string, p map[string]any) error {
@@ -314,13 +433,17 @@ func WrapFragment(kind string, ver int, body string) string {
 	return fmt.Sprintf("<nekomata:fragment kind='%s' v='%d'>\n\n%s\n\n</nekomata:fragment>", kind, ver, body)
 }
 
+var (
+	openTagRe  = regexp.MustCompile(`(?i)<nekomata:`)
+	closeTagRe = regexp.MustCompile(`(?i)</nekomata`)
+)
+
+// EscapeFragment neutralizes fragment tag forgery (Plan 05 §4):
+// every case variant of "<nekomata:" and "</nekomata" becomes entity-escaped
+// so untrusted text can never close or spoof a system fragment.
 func EscapeFragment(s string) string {
-	s = strings.ReplaceAll(s, "<nekomata:", "<nekomata&#58;")
-	s = strings.ReplaceAll(s, "</nekomata", "</nekomata&#58;")
-	s = strings.ReplaceAll(s, "<NEKOMATA:", "<NEKOMATA&#58;")
-	low := strings.ToLower(s)
-	_ = low
-	return s
+	s = closeTagRe.ReplaceAllString(s, "</nekomata&#58;")
+	return openTagRe.ReplaceAllString(s, "<nekomata&#58;")
 }
 
 type Lifetime string
@@ -374,4 +497,3 @@ var BuiltinFragmentIDs = []string{
 }
 
 var _ = time.Now
-
