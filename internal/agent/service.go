@@ -549,8 +549,25 @@ func (s *Service) MCPResourceList(server string) []map[string]any {
 	return out
 }
 
+// MCPAppCall routes one sandbox page tool call into the owning server and
+// reports the escaped result (Plan 09 §5). The wire name is resolved with
+// the same frozen rule as model tools.
+func (s *Service) MCPAppCall(server, callID, tool, args string) (map[string]any, error) {
+	if s.MCP == nil {
+		return nil, errx.InvalidConfig("mcp manager unavailable")
+	}
+	if server == "" || tool == "" {
+		return nil, errx.InvalidConfig("server and tool are required")
+	}
+	text, err := s.MCP.Call(context.Background(), mcp.WireName(server, tool), args)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"call_id": callID, "server": server, "tool": tool, "result": text}, nil
+}
+
 // MCPResourceRead fetches one resource body (already fragment-escaped by the
-// manager, Plan 09 §7).
+// manager, Plan 09 §7) and fans out mcp/app for ui:// HTML documents.
 func (s *Service) MCPResourceRead(server, uri string) (string, error) {
 	if s.MCP == nil {
 		return "", errx.InvalidConfig("mcp manager unavailable")
@@ -558,7 +575,22 @@ func (s *Service) MCPResourceRead(server, uri string) (string, error) {
 	if server == "" || uri == "" {
 		return "", errx.InvalidConfig("server and uri are required")
 	}
-	return s.MCP.ReadResource(context.Background(), server, uri)
+	text, err := s.MCP.ReadResource(context.Background(), server, uri)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range s.MCP.Resources() {
+		if r.Server == server && r.URI == uri && mcp.IsAppResource(uri, r.MIME) {
+			sum := sha256.Sum256([]byte(text))
+			s.Broadcast("", "mcp/app", map[string]any{
+				"server": server, "uri": uri, "mime": r.MIME,
+				"sha256": hex.EncodeToString(sum[:]), "size": len(text),
+				"csp": mcp.DefaultAppCSP,
+			})
+			break
+		}
+	}
+	return text, nil
 }
 
 // MCPPromptList reports the merged prompt directory (/mcp.server.prompt).

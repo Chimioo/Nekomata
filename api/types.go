@@ -172,6 +172,7 @@ var MethodWhitelist = []string{
 	"provider/setSecret",
 	"mcp/list",
 	"mcp/call",
+	"mcp/app_call",
 	"mcp/resource_list",
 	"mcp/resource_read",
 	"mcp/prompt_list",
@@ -205,6 +206,7 @@ var EventWhitelist = []string{
 	"thread/updated",
 	"mcp/status",
 	"mcp/oauth",
+	"mcp/app",
 	"notification/message",
 	"presence/update",
 }

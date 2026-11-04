@@ -49,6 +49,24 @@ type Client interface {
 	CallTool(ctx context.Context, name string, args string) (string, error)
 }
 
+// DefaultAppCSP is the restrictive content policy advertised with mcp/app
+// events (Plan 09 §5). The UI sandbox WebView enforces it and may tighten
+// further; Core never relaxes it.
+const DefaultAppCSP = "default-src 'none'"
+
+// IsAppResource reports whether a resource pull should fan out an mcp/app
+// event: ui://-schemed HTML documents destined for the UI sandbox WebView.
+func IsAppResource(uri, mime string) bool {
+	if !strings.HasPrefix(uri, "ui://") {
+		return false
+	}
+	m := mime
+	if i := strings.IndexByte(m, ';'); i >= 0 {
+		m = m[:i]
+	}
+	return strings.TrimSpace(strings.ToLower(m)) == "text/html"
+}
+
 // ResourceDef is one remotely readable blob (Plan 09 §4: `@` reference or
 // on-demand resources/read; content is always wrapped as untrusted data).
 type ResourceDef struct {

@@ -509,6 +509,15 @@ func (s *Server) dispatchInner(ctx context.Context, connID string, req api.Reque
 			return nil, toRPC(err)
 		}
 		return map[string]any{"ok": true}, nil
+	case "mcp/app_call":
+		if !adv {
+			return unsupported()
+		}
+		res, err := ac.MCPAppCall(pstr(p, "server"), pstr(p, "call_id", "callId"), pstr(p, "tool"), pstr(p, "args", "args_json", "payload"))
+		if err != nil {
+			return nil, toRPC(err)
+		}
+		return res, nil
 	case "mcp/resource_list":
 		var list []map[string]any
 		if adv {

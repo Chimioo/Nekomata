@@ -51,6 +51,9 @@ type AdvancedCore interface {
 	// mcp / skill / hook
 	MCPList() []map[string]any
 	MCPRestart(server string) error
+	// MCPAppCall routes one sandbox page tool call into the owning server
+	// (Plan 09 §5 page → Core → MCP → page round trip).
+	MCPAppCall(server, callID, tool, args string) (map[string]any, error)
 	// MCP resource/prompt surface (Plan 09 §4). Lists return all entries
 	// (optionally filtered by server); reads render untrusted text escaped.
 	MCPResourceList(server string) []map[string]any

@@ -70,6 +70,7 @@
     "thread/updated",
     "mcp/status",
     "mcp/oauth",
+    "mcp/app",
     "notification/message",
     "presence/update"
   ],
@@ -128,6 +129,9 @@
     },
     "initialize": {
       "scope": "none"
+    },
+    "mcp/app_call": {
+      "scope": "admin"
     },
     "mcp/call": {
       "scope": "admin"

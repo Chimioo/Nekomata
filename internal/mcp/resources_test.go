@@ -105,6 +105,30 @@ func TestResourcesPromptsDirectoryAndEscape(t *testing.T) {
 	}
 }
 
+func TestIsAppResourceEdges(t *testing.T) {
+	cases := []struct {
+		uri, mime string
+		want      bool
+	}{
+		{"ui://app", "text/html", true},
+		{"ui://app", "text/html; charset=utf-8", true},
+		{"ui://app", "TEXT/HTML", true},
+		{"ui://", "text/html", true},
+		{"ui:/app", "text/html", false},
+		{"ui:", "text/html", false},
+		{"", "text/html", false},
+		{"http://x", "text/html", false},
+		{"ui://app", "text/plain", false},
+		{"ui://app", "", false},
+		{"UI://app", "text/html", false},
+	}
+	for _, c := range cases {
+		if got := IsAppResource(c.uri, c.mime); got != c.want {
+			t.Errorf("IsAppResource(%q,%q)=%v want %v", c.uri, c.mime, got, c.want)
+		}
+	}
+}
+
 func TestGenerationBumpsOnResourceChange(t *testing.T) {
 	m := NewManager()
 	fc := &fullClient{
