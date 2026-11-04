@@ -76,7 +76,7 @@ api（+obs 脱敏）；`transport` 仅依赖 api。
 | 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、relay 转发；远程 Executor(P3) 未做 |
 | 15 Obs/Security | 完成（P1） | Redact/audit/doctor/inspector + 内建指标（调用计数/延迟直方图/事件吞吐，随 system/info 只读） |
 | 16 CLI/Mobile | CLI 完成；移动打包脚本完成 | Android 交叉编译产物由脚本生成；前台 Service 壳为 M5 增量 |
-| 17 Testing | 核心套件+一致性/混沌完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）+ 有损链路 attach 零丢零重混沌测试；性能基准已建（阈值未冻结，不卡 CI）；nightly 评测未进 CI |
+| 17 Testing | 核心套件+一致性/混沌/评测基线完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）+ 有损链路 attach 零丢零重混沌测试 + 离线评测基线（recall@k/工具成功率/压缩候选，Fake 驱动，随测跑）；性能基准已建（阈值未冻结，不卡 CI）；live nightly 待接真实 Provider |
 
 ## 3. 关键不变量（已落实）
 
@@ -143,7 +143,7 @@ model = "deepseek-chat"
 - Noise IK/XX E2E 与 Relay 密钥不可见：Relay 目前转发不透明帧但未加密（M6）。
 - 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
 - MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/刷新核心流程已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换，token 进 secret store 并接线实时 header）；OAuth UI 渲染（沙箱 WebView/系统浏览器）为后续增量。
-- 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测未进 CI；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
+- 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测框架已落地离线基线（`internal/eval`：recall@k/工具成功率/压缩候选，Fake 驱动），live 接入待真实 Provider；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已建（见下 §7.5）。
 - Android 前台 Service/Kotlin 壳与 jniLibs 入库由 `scripts/build-android.sh` 辅助，
   产物不提交仓库。
 - skill_used 自动标记与 tool_budget 分阶段加载（tool_search/tool_expand）已落地；离线记忆整理仍为 P2。
