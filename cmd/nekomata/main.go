@@ -123,7 +123,7 @@ func runServe(args []string) {
 	tlsCert := fs.String("cert", "", "TLS certificate for --ws/--tls")
 	tlsKey := fs.String("key", "", "TLS key")
 	useTLS := fs.Bool("tls", false, "enable TLS")
-	noiseMode := fs.String("noise", "", "wrap TCP with Noise E2E (xx|ik)")
+	noiseMode := fs.String("noise", "", "wrap TCP/WS with Noise E2E (xx|ik)")
 	noiseKey := fs.String("noise-key", "", "32-byte static key file (raw|base64|hex); generated per boot if absent (IK needs a stable file)")
 	project := fs.String("project", ".", "project directory")
 	_ = fs.Parse(args)
@@ -283,7 +283,11 @@ func runServe(args []string) {
 			os.Exit(1)
 		}
 		_, err = transport.ServeWS(ln, tlsCfg, func(conn *transport.WSConn) {
-			_ = gw.ServeConn(ctx, string(domain.NewID()), conn)
+			if !useNoise {
+				_ = gw.ServeConn(ctx, string(domain.NewID()), conn)
+				return
+			}
+			_ = gw.ServeNoiseConn(ctx, string(domain.NewID()), conn, noiseRole, noiseStatic, nil)
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "serve:", err)
@@ -511,7 +515,7 @@ func skillSignature(list []skill.Skill) string {
 
 func runChat(args []string) {
 	fs := flag.NewFlagSet("chat", flag.ExitOnError)
-	endpoint := fs.String("endpoint", "127.0.0.1:7788", "core endpoint host:port")
+	endpoint := fs.String("endpoint", "127.0.0.1:7788", "core endpoint host:port or ws(s):// URL")
 	threadID := fs.String("thread", "", "existing thread id")
 	noiseMode := fs.String("noise", "", "wrap the bearer in Noise E2E (xx|ik)")
 	noisePeer := fs.String("noise-peer", "", "responder static pubkey, base64 (IK only)")
@@ -595,9 +599,18 @@ type frameConn interface {
 
 // dialChatConn opens the chat bearer, optionally upgrading to Noise E2E.
 // The initiator static is always ephemeral; IK additionally requires the
-// responder's base64 static key.
+// responder's base64 static key. Endpoints may be host:port (TCP) or
+// ws(s):// URLs (WebSocket, same framing as `serve --ws`).
 func dialChatConn(endpoint, mode, peerKey string) (frameConn, error) {
-	fc, err := transport.DialTCP(endpoint)
+	var fc transport.Peer
+	var err error
+	if strings.HasPrefix(endpoint, "ws://") || strings.HasPrefix(endpoint, "wss://") {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		fc, err = transport.DialWS(ctx, endpoint, nil)
+	} else {
+		fc, err = transport.DialTCP(endpoint)
+	}
 	if err != nil {
 		return nil, err
 	}
