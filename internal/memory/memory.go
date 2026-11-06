@@ -98,6 +98,21 @@ func NewStoreService(b Backend) *Service {
 	return &Service{backend: b, Enabled: true, Scopes: defaultScopes(), TopK: 5, InjectBudgetTokens: 1500, ArchivedAfterDays: 90}
 }
 
+// SetEnabled flips the master switch live (settings toggle via config
+// hot-reload in cmd/nekomata; boot applies cfg.Memory.Enabled directly).
+// All guards below read it under lock.
+func (s *Service) SetEnabled(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Enabled = v
+}
+
+func (s *Service) enabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Enabled
+}
+
 func nowMs() int64 { return time.Now().UTC().UnixMilli() }
 
 func (s *Service) scopeCfg(sc Scope) ScopeCfg {
@@ -113,7 +128,7 @@ func (s *Service) Write(scope Scope, scopeID, kind, content string) (*Entry, err
 }
 
 func (s *Service) WriteContext(ctx context.Context, scope Scope, scopeID, kind, content string) (*Entry, error) {
-	if !s.Enabled {
+	if !s.enabled() {
 		return nil, fmt.Errorf("memory disabled")
 	}
 	if scope == ScopeGlobal && scopeID != "" {
@@ -210,7 +225,7 @@ func (s *Service) Search(scope Scope, scopeID, query string, limit int) []Entry 
 }
 
 func (s *Service) SearchContext(ctx context.Context, scope Scope, scopeID, query string, limit int) ([]Entry, error) {
-	if !s.Enabled || !s.scopeCfg(scope).Read {
+	if !s.enabled() || !s.scopeCfg(scope).Read {
 		return nil, nil
 	}
 	if limit <= 0 || limit > 20 {
@@ -302,7 +317,7 @@ func (s *Service) SearchContext(ctx context.Context, scope Scope, scopeID, query
 // Inject builds the first-Turn memory fragment within the token budget
 // (Plan 12 §4). It returns the rendered text and the memory IDs used.
 func (s *Service) Inject(ctx context.Context, projectID, threadID, query string) (string, []string, error) {
-	if !s.Enabled {
+	if !s.enabled() {
 		return "", nil, nil
 	}
 	var picked []Entry
@@ -430,6 +445,9 @@ func (s *Service) SweepArchives(olderThanDays int) int {
 
 // List returns entries in one scope (NMP memory/list).
 func (s *Service) List(ctx context.Context, scope Scope, scopeID string, limit int) ([]Entry, error) {
+	if !s.enabled() {
+		return nil, nil
+	}
 	if s.backend != nil {
 		list, err := s.backend.ListMemories(ctx, string(scope), scopeID, limit)
 		if err != nil {

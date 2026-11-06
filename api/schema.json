@@ -116,7 +116,7 @@
       "scope": "chat"
     },
     "executor/run": {
-      "scope": "chat"
+      "scope": "exec-proxy"
     },
     "fs/read": {
       "scope": "chat"
@@ -159,6 +159,9 @@
     },
     "mcp/resource_read": {
       "scope": "observe"
+    },
+    "mcp/setEnabled": {
+      "scope": "admin"
     },
     "memory/search": {
       "scope": "chat"

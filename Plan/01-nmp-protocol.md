@@ -91,12 +91,13 @@ Disconnected → Connecting(TCP/WS握手或UDS连接)
 | skill/list, read, lint | | | observe | enable 需 admin |
 | hook/list, test | `{event, payload}` | `{decision}` | observe/admin | test 需 admin |
 | memory/* | 见记忆文档 | | chat 读写；批量导出/清空 admin | |
-| fs/list, stat, read | `{executor_id?, path, offset?, limit?}` | | observe（读） | 受 perm 约束；写操作经 `executor/*`（需 exec-proxy，见 14 §5冻结方案二选一） |
+| fs/list, stat, read | `{executor_id?, path, offset?, limit?}` | | observe（读） | 受 perm 约束；写操作经 `executor/*`（需 exec-proxy，见 14 §5 冻结 A-minimal） |
 | blob/put, get | 分块 `{blobId?, chunkIndex, bytesB64, eof}` | `{blobId, sha256, size}` | chat | 见 §6 |
 | device/list, revoke | | | admin | |
 | device/pair | `{code, device_id, name, pubkey}` | `{device_id, scopes}` | none（单次码+速率限制豁免，见 §3.2 前白名单） | 配对流程见网关文档；需 Core 侧/已有 admin 确认（`approval/request{kind:pair}`，见 §5 事件扩展） |
 | system/info, doctor, usage | | | observe | usage 分页；`system/ping{id, client_time}→{server_time}` 双向心跳（WS 协议层 ping 互补，非替代）；inproc 豁免心跳或放宽至 60s |
-| executor/list | `{}` | `{executors[{id, platform:{os, arch, shell, sandbox, tools}}]}` | observe | `platform` schema 进 `api/schema.json`；`executor/*{stat,read,write,list,start,kill,watch}` 仅 `exec-proxy` 可调（或复用 `fs/*`+受限 shell，二选一冻结，见 14 §5） |
+| executor/list | `{}` | `{executors[{id, platform:{os, arch, shell, sandbox, tools}}]}` | observe | `platform` schema 进 `api/schema.json`；执行面冻结为 A-minimal（见 14 §5）：仅 `executor/run` 可调（exec-proxy），文件走 `fs/*`+`blob/*`，禁双轨 |
+| executor/run | `{command, cwd?, env?(K=V[]), timeout_ms?}` | `{stdout, stderr, exit_code}` | exec-proxy（admin 蕴含） | 服务端 opt-in（`serve --executor-run`，缺省关闭）；超时钳 10min，命中按 exit 124 完整返回；env ≤64 项×4k；超大帧由传输层拒 |
 
 未知方法：`-32601, kind=invalid_config, retryable=false`。
 

@@ -207,6 +207,9 @@ func runServe(args []string) {
 			}
 			b.Rt.PermMode = cfg.Permissions.Mode
 			b.Rt.PermRules = []perm.Rule{{Allow: cfg.Permissions.Allow, Ask: cfg.Permissions.Ask, Deny: cfg.Permissions.Deny}}
+			if b.Mem != nil {
+				b.Mem.SetEnabled(cfg.Memory.Enabled)
+			}
 		}
 	}()
 

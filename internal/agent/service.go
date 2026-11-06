@@ -547,6 +547,19 @@ func (s *Service) MCPRestart(server string) error {
 	return nil
 }
 
+func (s *Service) MCPSetEnabled(ctx context.Context, server string, enabled bool) error {
+	if s.MCP == nil {
+		return errx.InvalidConfig("mcp manager unavailable")
+	}
+	if err := s.MCP.SetEnabled(ctx, server, enabled); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return errx.NotFound(err.Error())
+		}
+		return err
+	}
+	return nil
+}
+
 // MCPResourceList reports the merged resource directory (Plan 09 §4 NMP
 // surface); empty server lists every server. Nil-safe like MCPList.
 func (s *Service) MCPResourceList(server string) []map[string]any {

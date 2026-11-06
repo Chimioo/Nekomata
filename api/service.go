@@ -1,5 +1,7 @@
 package api
 
+import "context"
+
 // CoreService is the business boundary spoken over NMP.
 // Defined in api so both gateway and agent depend only on api (see Plan 00 S2).
 type CoreService interface {
@@ -54,7 +56,9 @@ type AdvancedCore interface {
 	// mcp / skill / hook
 	MCPList() []map[string]any
 	MCPRestart(server string) error
-	// MCPAppCall routes one sandbox page tool call into the owning server
+	// MCPSetEnabled flips a server live without a Core restart (disable is
+	// immediate; enable connects with StartAll semantics).
+	MCPSetEnabled(ctx context.Context, server string, enabled bool) error	// MCPAppCall routes one sandbox page tool call into the owning server
 	// (Plan 09 §5 page → Core → MCP → page round trip).
 	MCPAppCall(server, callID, tool, args string) (map[string]any, error)
 	// MCPOAuthStart begins the device-code flow; MCPOAuthCallback exchanges

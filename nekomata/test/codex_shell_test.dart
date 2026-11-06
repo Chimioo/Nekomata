@@ -252,7 +252,20 @@ void main() {
   });
 
   group('SettingsPage', () {
+    // The settings page is taller than the 800x600 test viewport
+    // (ListView lazily builds offscreen rows); run it on a tall surface
+    // so every card is asserted as built.
+    void tallSurface(WidgetTester tester) {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+    }
+
     testWidgets('toggles round-trip config/read|write, roster both casings', (tester) async {
+      tallSurface(tester);
       final fake = FakeNmpClient();
       var mode = 'ask';
       fake.handlers['config/read'] = (_) => {
@@ -276,8 +289,9 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: SettingsPage(client: fake)));
       await tester.pumpAndSettle();
       expect(find.textContaining('permissions.mode = ask'), findsOneWidget);
-      expect(find.text('deepseek'), findsOneWidget);
-      expect(find.text('deepseek-chat'), findsOneWidget);
+      // Provider names render twice now: model-card picker + roster below.
+      expect(find.text('deepseek'), findsNWidgets(2));
+      expect(find.text('deepseek-chat'), findsNWidgets(2));
 
       // Default toggle ON writes auto-edit.
       await tester.tap(find.text('默认权限'));
@@ -303,6 +317,7 @@ void main() {
     });
 
     testWidgets('lowercase provider keys also render', (tester) async {
+      tallSurface(tester);
       final fake = FakeNmpClient();
       fake.handlers['config/read'] = (_) => {
             'config': {
@@ -317,8 +332,159 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: SettingsPage(client: fake)));
       await tester.pumpAndSettle();
       expect(find.textContaining('permissions.mode = yolo'), findsOneWidget);
-      expect(find.text('openai'), findsOneWidget);
+      expect(find.text('openai'), findsNWidgets(2));
       expect(find.text('gpt-4o, o1'), findsOneWidget);
+    });
+
+    Map<String, dynamic> settingsConfig() => {
+          'config': {
+            'permissions': {'mode': 'ask'},
+            'profiles': {
+              'default': {'provider': 'deepseek', 'model': 'deepseek-chat'},
+            },
+            'memory': {'enabled': true},
+            'mcp': {
+              'servers': {
+                'docs': {'enabled': true},
+              },
+            },
+          },
+        };
+
+    void stubProviders(FakeNmpClient fake) {
+      fake.handlers['provider/list'] = (_) => {
+            'providers': [
+              {'id': 'deepseek', 'models': ['deepseek-chat', 'deepseek-reasoner']},
+              {'id': 'openai', 'models': ['gpt-4o']},
+            ],
+          };
+    }
+
+    void stubMcpList(FakeNmpClient fake) {
+      fake.handlers['mcp/list'] = (_) => {
+            'servers': [
+              {'server': 'docs', 'status': 'ready', 'enabled': true},
+            ],
+          };
+    }
+
+    testWidgets('model default shows, tests and saves', (tester) async {
+      tallSurface(tester);
+      final fake = FakeNmpClient();
+      fake.handlers['config/read'] = (_) => settingsConfig();
+      stubProviders(fake);
+      stubMcpList(fake);
+      Map<String, dynamic>? savedPatch;
+      fake.handlers['config/write'] = (p) {
+        savedPatch = (p['patch'] as Map).cast<String, dynamic>();
+        return {'version': 3};
+      };
+      fake.handlers['provider/test'] = (p) => {'ok': true, 'family': 'deepseek'};
+      await tester.pumpWidget(MaterialApp(home: SettingsPage(client: fake)));
+      await tester.pumpAndSettle();
+      expect(find.text('deepseek / deepseek-chat'), findsOneWidget);
+
+      // Test uses the seeded (default) selection.
+      await tester.tap(find.text('测试连接'));
+      await tester.pumpAndSettle();
+      final tests = fake.requests.where((r) => r['method'] == 'provider/test').toList();
+      expect(tests, hasLength(1));
+      expect((tests.single['params'] as Map)['provider_id'], 'deepseek');
+      expect((tests.single['params'] as Map)['model'], 'deepseek-chat');
+      expect(find.textContaining('连接成功'), findsOneWidget);
+
+      // Switch provider via dropdown, then save persists profiles.default.
+      await tester.tap(find.byKey(const ValueKey('provider-deepseek')));
+      await tester.pumpAndSettle();
+      // 'openai' now appears twice: roster row + open menu item (overlay last).
+      expect(find.text('openai'), findsNWidgets(2));
+      await tester.tap(find.text('openai').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存为默认'));
+      await tester.pumpAndSettle();
+      expect(savedPatch, {
+        'profiles': {
+          'default': {'provider': 'openai', 'model': 'gpt-4o'}
+        }
+      });
+      expect(find.text('openai / gpt-4o'), findsOneWidget);
+    });
+
+    testWidgets('memory toggle writes config and flips', (tester) async {
+      tallSurface(tester);
+      final fake = FakeNmpClient();
+      fake.handlers['config/read'] = (_) => settingsConfig();
+      stubProviders(fake);
+      stubMcpList(fake);
+      final writes = <Map<String, dynamic>>[];
+      fake.handlers['config/write'] = (p) {
+        writes.add((p['patch'] as Map).cast<String, dynamic>());
+        return {'version': 3};
+      };
+      await tester.pumpWidget(MaterialApp(home: SettingsPage(client: fake)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('记忆'));
+      await tester.pumpAndSettle();
+      expect(writes, hasLength(1));
+      expect(writes.single, {
+        'memory': {'enabled': false}
+      });
+    });
+
+    testWidgets('mcp toggle applies live then persists; failure reverts', (tester) async {
+      tallSurface(tester);
+      final fake = FakeNmpClient();
+      fake.handlers['config/read'] = (_) => settingsConfig();
+      stubProviders(fake);
+      stubMcpList(fake);
+      var liveFail = false;
+      fake.handlers['mcp/setEnabled'] = (p) {
+        if (liveFail) throw const NmpException(-32000, 'denied', 'scope');
+        return {'ok': true};
+      };
+      final writes = <Map<String, dynamic>>[];
+      fake.handlers['config/write'] = (p) {
+        writes.add((p['patch'] as Map).cast<String, dynamic>());
+        return {'version': 3};
+      };
+      await tester.pumpWidget(MaterialApp(home: SettingsPage(client: fake)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('docs'));
+      await tester.pumpAndSettle();
+      final live = fake.requests.where((r) => r['method'] == 'mcp/setEnabled').toList();
+      expect(live, hasLength(1));
+      expect((live.single['params'] as Map)['server'], 'docs');
+      expect((live.single['params'] as Map)['enabled'], isFalse);
+      expect(writes.single, {
+        'mcp': {
+          'servers': {
+            'docs': {'enabled': false}
+          }
+        }
+      });
+
+      // Failure path reverts the switch (stays enabled).
+      liveFail = true;
+      await tester.tap(find.text('docs'));
+      await tester.pumpAndSettle();
+      expect(
+        fake.requests.where((r) => r['method'] == 'mcp/setEnabled'),
+        hasLength(2),
+      );
+    });
+
+    testWidgets('no mcp section shows placeholder', (tester) async {
+      tallSurface(tester);
+      final fake = FakeNmpClient();
+      fake.handlers['config/read'] = (_) => {
+            'config': {
+              'permissions': {'mode': 'ask'},
+            },
+          };
+      stubProviders(fake);
+      await tester.pumpWidget(MaterialApp(home: SettingsPage(client: fake)));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无 MCP 服务器'), findsOneWidget);
     });
   });
 

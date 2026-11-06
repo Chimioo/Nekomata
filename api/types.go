@@ -177,6 +177,7 @@ var MethodWhitelist = []string{
 	"provider/setSecret",
 	"mcp/list",
 	"mcp/call",
+	"mcp/setEnabled",
 	"mcp/app_call",
 	"mcp/oauth_start",
 	"mcp/oauth_refresh",

@@ -520,16 +520,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	m.mu.Unlock()
 	for _, j := range jobs {
 		m.SetStatus(j.id, "starting")
-		timeout := parseDuration(j.s.StartupTimeout, 10*time.Second)
-		var client Client
-		var err error
-		if j.s.Command != "" {
-			client, err = StartStdio(ctx, j.s.Command, j.s.Args, j.s.Env, j.s.CWD, timeout)
-		} else if j.s.URL != "" {
-			client = &HTTPClient{URL: j.s.URL, Headers: j.s.Headers, Timeout: parseDuration(j.s.ToolTimeout, 60*time.Second)}
-		} else {
-			err = fmt.Errorf("mcp %s: no command/url", j.id)
-		}
+		client, err := dialServer(ctx, j.id, j.s)
 		if err != nil {
 			m.SetStatus(j.id, "failed")
 			continue
@@ -539,6 +530,55 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		m.mu.Unlock()
 	}
 	return m.Refresh(ctx)
+}
+
+// SetEnabled flips a server live (NMP mcp/setEnabled, admin). Disabling
+// takes effect immediately (every read path checks Enabled under lock);
+// enabling connects with StartAll semantics and best-effort refreshes,
+// so the toggle needs no Core restart.
+func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error {
+	m.mu.Lock()
+	s, ok := m.servers[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("mcp server not found: %s", id)
+	}
+	s.Enabled = enabled
+	if !enabled {
+		s.Status = "disabled"
+		s.toolCache = nil
+		delete(m.clients, id)
+		m.mu.Unlock()
+		return nil
+	}
+	if _, ok := m.clients[id]; ok {
+		s.Status = "starting"
+		m.mu.Unlock()
+		return m.Refresh(ctx)
+	}
+	cp := *s
+	m.mu.Unlock()
+	m.SetStatus(id, "starting")
+	client, err := dialServer(ctx, id, cp)
+	if err != nil {
+		m.SetStatus(id, "failed")
+		return err
+	}
+	m.mu.Lock()
+	m.clients[id] = client
+	m.mu.Unlock()
+	return m.Refresh(ctx)
+}
+
+func dialServer(ctx context.Context, id string, s Server) (Client, error) {
+	timeout := parseDuration(s.StartupTimeout, 10*time.Second)
+	if s.Command != "" {
+		return StartStdio(ctx, s.Command, s.Args, s.Env, s.CWD, timeout)
+	}
+	if s.URL != "" {
+		return &HTTPClient{URL: s.URL, Headers: s.Headers, Timeout: parseDuration(s.ToolTimeout, 60*time.Second)}, nil
+	}
+	return nil, fmt.Errorf("mcp %s: no command/url", id)
 }
 
 func parseDuration(s string, def time.Duration) time.Duration {

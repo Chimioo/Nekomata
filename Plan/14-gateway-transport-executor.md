@@ -58,7 +58,7 @@ type Executor interface {
 ```
 
 - `LocalExecutor`：本机（沙箱由 sandbox 包施加）。
-- `RemoteExecutor`：经 NMP `executor/*` 或复用 `fs/*+受限 shell`（二选一冻结：A) `executor/*{stat,read,write,list,start,kill,watch}` 全集（`exec-proxy` 独占） B) 复用 `fs/*+blob/*`+受限 shell；禁止双轨并存，`executor/list` 返回 `{id, platform:{os,arch,shell,sandbox,tools}}` 进 schema；`Project executor_id` 经 `config/write{scope:project}` 绑定，禁 `turn/start.overrides` 直改）。
+- `RemoteExecutor`：冻结为 A-minimal：`executor/run{command,cwd,env,timeout_ms}→{stdout,stderr,exit_code}`（`exec-proxy` 独占，admin 蕴含；服务端 opt-in，超时→124）+ `executor/list` 取平台；文件一律复用 `fs/*+blob/*`，禁止双轨并存（全集 stat/read/write/list/start/kill/watch 不再建）。`executor/list` 返回 `{id, platform:{os,arch,shell,sandbox,tools}}` 进 schema；`Project executor_id` 经 `config/write{scope:project}` 绑定，禁 `turn/start.overrides` 直改）。
 - Project 绑 `executor_id`：同大脑可在 A 项目操作 PC、B 项目操作手机。
 - 能力差异由 `Platform()` 声明，tool/ctxeng 据此降级并在 `environment_context` 如实告诉模型。
 - 场景 E 边界：手机端默认仅应用沙箱文件+shell；root su 需显式开启+逐次审批；无障碍 UI 自动化属手机端能力扩展（P3 后）。

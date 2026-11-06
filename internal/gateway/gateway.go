@@ -546,6 +546,14 @@ func (s *Server) dispatchInner(ctx context.Context, connID string, req api.Reque
 			return nil, toRPC(err)
 		}
 		return map[string]any{"ok": true}, nil
+	case "mcp/setEnabled":
+		if !adv {
+			return unsupported()
+		}
+		if err := ac.MCPSetEnabled(ctx, pstr(p, "server"), pbool(p, "enabled")); err != nil {
+			return nil, toRPC(err)
+		}
+		return map[string]any{"ok": true}, nil
 	case "mcp/oauth_start":
 		if !adv {
 			return unsupported()
