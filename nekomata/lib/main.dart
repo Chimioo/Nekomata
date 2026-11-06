@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -39,6 +40,9 @@ class EndpointPage extends StatefulWidget {
 class _EndpointPageState extends State<EndpointPage> {
   final _host = TextEditingController(text: '127.0.0.1');
   final _port = TextEditingController(text: '7788');
+  final _noiseLocal = TextEditingController();
+  final _noisePeer = TextEditingController();
+  String _noiseMode = 'off';
   bool _ws = false;
   bool _busy = false;
   String _status = 'disconnected';
@@ -56,7 +60,19 @@ class _EndpointPageState extends State<EndpointPage> {
   void dispose() {
     _host.dispose();
     _port.dispose();
+    _noiseLocal.dispose();
+    _noisePeer.dispose();
     super.dispose();
+  }
+
+  Uint8List? _parseKey(TextEditingController c, String label) {
+    final t = c.text.trim();
+    if (t.isEmpty) return null;
+    try {
+      return NmpClient.parseNoiseKey(t);
+    } catch (_) {
+      throw FormatException('$label: want 32 raw bytes, base64 or hex');
+    }
   }
 
   Future<void> _connect() async {
@@ -64,10 +80,25 @@ class _EndpointPageState extends State<EndpointPage> {
       _busy = true;
       _error = null;
     });
+    late final Uint8List? localKey;
+    late final Uint8List? peerKey;
+    try {
+      localKey = _parseKey(_noiseLocal, 'Local static key');
+      peerKey = _parseKey(_noisePeer, 'Peer static');
+    } catch (e) {
+      setState(() {
+        _busy = false;
+        _error = e.toString();
+      });
+      return;
+    }
     final client = NmpClient(
       host: _host.text.trim(),
       port: int.tryParse(_port.text.trim()) ?? 7788,
       useWebSocket: _ws,
+      noiseMode: _noiseMode == 'off' ? null : _noiseMode,
+      noiseStatic: localKey,
+      noisePeerStatic: peerKey,
     );
     try {
       await client.connect();
@@ -124,6 +155,42 @@ class _EndpointPageState extends State<EndpointPage> {
                 title: const Text('Use WebSocket (/nmp)'),
                 contentPadding: EdgeInsets.zero,
               ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _noiseMode,
+                decoration: const InputDecoration(
+                  labelText: 'Noise E2E',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'off', child: Text('Off')),
+                  DropdownMenuItem(value: 'xx', child: Text('XX (opportunistic)')),
+                  DropdownMenuItem(value: 'ik', child: Text('IK (pinned peer)')),
+                ],
+                onChanged: (v) => setState(() => _noiseMode = v ?? 'off'),
+              ),
+              if (_noiseMode != 'off') ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _noiseLocal,
+                  decoration: const InputDecoration(
+                    labelText: 'Local static key (optional)',
+                    hintText: 'base64 or hex; empty = ephemeral',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              if (_noiseMode == 'ik') ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _noisePeer,
+                  decoration: const InputDecoration(
+                    labelText: 'Peer static (responder noise_pub)',
+                    hintText: 'base64 or hex from serve log / pair QR',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: _busy ? null : _connect,
