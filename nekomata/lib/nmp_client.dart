@@ -40,6 +40,12 @@ class NmpClient implements NmpClientBase {
   String get wsScheme => tls ? 'wss' : 'ws';
 
   Future<void> connect() async {
+    if (tls && !useWebSocket) {
+      // No SecureSocket path: failing closed beats silently sending
+      // plaintext. Use wss:// (WebSocket) or Noise E2E instead.
+      throw UnsupportedError(
+          'TCP+TLS is not supported: use WebSocket wss:// or Noise E2E instead');
+    }
     if (useWebSocket) {
       final ws = await WebSocket.connect('$wsScheme://$host:$port/nmp');
       _ws = ws;
