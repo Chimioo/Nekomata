@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_sandbox.dart';
+import 'codex_shell.dart';
 import 'mentions.dart';
 import 'nmp_client.dart';
 
@@ -43,6 +44,14 @@ class _EndpointPageState extends State<EndpointPage> {
   String _status = 'disconnected';
   String? _error;
 
+  Future<bool> _openUrl(Uri url) async {
+    try {
+      return await launchUrl(url, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   void dispose() {
     _host.dispose();
@@ -64,7 +73,16 @@ class _EndpointPageState extends State<EndpointPage> {
       await client.connect();
       if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ThreadsPage(client: client),
+        builder: (_) => CodexShell(
+          client: client,
+          openUrl: _openUrl,
+          chatBuilder: (context, thread, {initialMessage}) => ChatPage(
+            client: client,
+            thread: thread,
+            openUrl: _openUrl,
+            initialMessage: initialMessage,
+          ),
+        ),
       ));
       setState(() => _status = 'disconnected');
     } catch (e) {
@@ -126,103 +144,16 @@ class _EndpointPageState extends State<EndpointPage> {
   }
 }
 
-class ThreadsPage extends StatefulWidget {
-  const ThreadsPage({super.key, required this.client});
-  final NmpClientBase client;
-
-  @override
-  State<ThreadsPage> createState() => _ThreadsPageState();
-}
-
-class _ThreadsPageState extends State<ThreadsPage> {
-  List<Map<String, dynamic>> _threads = [];
-  bool _loading = true;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final res = await widget.client.request('thread/list', {'limit': 100});
-      final list = (res['threads'] as List? ?? [])
-          .map((e) => (e as Map).cast<String, dynamic>())
-          .toList();
-      setState(() => _threads = list);
-    } catch (e) {
-      setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _create() async {
-    try {
-      final th = await widget.client.request('thread/create', {'project_id': 'default', 'title': 'New thread'});
-      await _open(th);
-      await _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-      }
-    }
-  }
-
-  Future<void> _open(Map<String, dynamic> th) async {
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ChatPage(client: widget.client, thread: th),
-    ));
-    await _load();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Threads')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _create,
-        icon: const Icon(Icons.add),
-        label: const Text('New thread'),
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(child: Text(_error!))
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView.separated(
-                    itemCount: _threads.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, i) {
-                      final t = _threads[i];
-                      return ListTile(
-                        leading: const Icon(Icons.chat_bubble_outline),
-                        title: Text(t['title']?.toString() ?? 'untitled'),
-                        subtitle: Text('seq ${t['last_seq']} · ${t['project_id']}'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _open(t),
-                      );
-                    },
-                  ),
-                ),
-    );
-  }
-}
-
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key, required this.client, required this.thread, this.openUrl});
+  const ChatPage({super.key, required this.client, required this.thread, this.openUrl, this.initialMessage});
   final NmpClientBase client;
   final Map<String, dynamic> thread;
   /// Opens a URL in the system browser. Defaults to url_launcher's external
   /// application mode; tests inject a fake.
   final Future<bool> Function(Uri url)? openUrl;
+  /// Optional first message, sent automatically after the thread opens.
+  /// Used by the empty-state composer so a new chat can start inline.
+  final String? initialMessage;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -235,6 +166,10 @@ class _ChatPageState extends State<ChatPage> {
   final Map<String, String> _streaming = {};
   final Set<String> _openElicits = {};
   final Set<String> _openOAuth = {};
+  final Map<String, Map<String, dynamic>> _approvals = {};
+  List<Map<String, dynamic>> _providers = [];
+  String? _selectedProvider;
+  String? _selectedModel;
   StreamSubscription? _sub;
   bool _busy = false;
   String? _error;
@@ -245,7 +180,97 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _sub = widget.client.events.listen(_onEvent);
-    _openThread();
+    _openThread().then((_) {
+      if (!mounted) return;
+      final first = widget.initialMessage;
+      if (first != null && first.trim().isNotEmpty) {
+        _sendText(first.trim());
+      }
+    });
+    _loadProviders();
+  }
+
+  Future<void> _loadProviders() async {
+    try {
+      final res = await widget.client.request('provider/list', {});
+      final list = ((res['providers'] as List?) ?? [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      if (!mounted) return;
+      setState(() => _providers = list);
+    } catch (_) {
+      // Model picker stays hidden; sends fall back to server defaults.
+    }
+  }
+
+  static String _providerId(Map<String, dynamic> p) {
+    for (final k in ['id', 'ID', 'name']) {
+      final v = p[k];
+      if (v is String && v.isNotEmpty) return v;
+    }
+    return 'unknown';
+  }
+
+  static List<String> _providerModels(Map<String, dynamic> p) {
+    for (final k in ['models', 'Models']) {
+      final v = p[k];
+      if (v is List) return v.map((e) => e.toString()).toList();
+    }
+    return const [];
+  }
+
+  String _modelLabel() {
+    if (_selectedProvider == null || _selectedProvider!.isEmpty) {
+      return _providers.isEmpty ? 'Default model' : 'Default model · tap to select';
+    }
+    if (_selectedModel == null || _selectedModel!.isEmpty) return _selectedProvider!;
+    return '$_selectedProvider / $_selectedModel';
+  }
+
+  Future<void> _showModelPicker() async {
+    if (_providers.isEmpty) return;
+    final picked = await showModalBottomSheet<List<String?>?>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.smart_toy_outlined),
+              title: const Text('Default model'),
+              subtitle: const Text('Follow server default'),
+              trailing: _selectedProvider == null ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(ctx, null),
+            ),
+            const Divider(height: 1),
+            for (final p in _providers)
+              for (final m in _providerModels(p))
+                ListTile(
+                  leading: const Icon(Icons.memory_outlined),
+                  title: Text(m),
+                  subtitle: Text(_providerId(p)),
+                  trailing: (_selectedProvider == _providerId(p) && _selectedModel == m)
+                      ? const Icon(Icons.check)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, [_providerId(p), m]),
+                ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (picked == null) {
+      setState(() {
+        _selectedProvider = null;
+        _selectedModel = null;
+      });
+    } else if (picked.isNotEmpty) {
+      setState(() {
+        _selectedProvider = picked[0];
+        _selectedModel = picked.length > 1 ? picked[1] : null;
+      });
+    }
   }
 
   Future<void> _openThread() async {
@@ -299,7 +324,17 @@ class _ChatPageState extends State<ChatPage> {
         break;
       case 'approval/request':
         if (tid == null || tid.isEmpty || tid == _threadId) {
-          _showApproval(e);
+          final id = e['approval_id']?.toString();
+          if (id != null) {
+            setState(() => _approvals[id] = Map<String, dynamic>.from(e));
+            _scrollDown();
+          }
+        }
+        break;
+      case 'approval/resolved':
+        final id = e['approval_id']?.toString();
+        if (id != null && _approvals.containsKey(id)) {
+          setState(() => _approvals.remove(id));
         }
         break;
       case 'notification/message':
@@ -330,34 +365,31 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _showApproval(Map<String, dynamic> e) async {
-    final id = e['approval_id']?.toString();
-    if (id == null) return;
-    final allow = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Text('Approve ${e['kind'] ?? e['tool'] ?? 'action'}?'),
-        content: Text(e['summary']?.toString() ?? jsonPreview(e)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Deny')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow')),
-        ],
-      ),
-    );
-    await widget.client.request('approval/respond', {
-      'approval_id': id,
-      'decision': (allow ?? false) ? 'allow' : 'deny',
-    });
+  Future<void> _respondApproval(String id, bool allow) async {
+    setState(() => _approvals.remove(id));
+    try {
+      await widget.client.request('approval/respond', {
+        'approval_id': id,
+        'decision': allow ? 'allow' : 'deny',
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Approval failed: $e')));
+      await _openThread();
+    }
   }
-
-  String jsonPreview(Map<String, dynamic> e) =>
-      e.entries.where((x) => x.key != '__method').map((x) => '${x.key}: ${x.value}').join('\n');
 
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _busy) return;
     _input.clear();
+    await _sendText(text);
+  }
+
+  /// Sends one chat message (slash commands, @-mentions and the selected
+  /// model all apply here), shared by the composer and the empty-state entry.
+  Future<void> _sendText(String text) async {
+    if (text.isEmpty || _busy) return;
     final cmd = parseSlash(text);
     switch (cmd.kind) {
       case SlashKind.none:
@@ -397,7 +429,14 @@ class _ChatPageState extends State<ChatPage> {
           );
         }
       }
-      await widget.client.request('turn/start', {'thread_id': _threadId, 'message': message});
+      final params = <String, dynamic>{'thread_id': _threadId, 'message': message};
+      if (_selectedProvider != null && _selectedProvider!.isNotEmpty) {
+        params['provider_id'] = _selectedProvider!;
+      }
+      if (_selectedModel != null && _selectedModel!.isNotEmpty) {
+        params['model'] = _selectedModel!;
+      }
+      await widget.client.request('turn/start', params);
       setState(() => _busy = true);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
@@ -405,58 +444,8 @@ class _ChatPageState extends State<ChatPage> {
     _scrollDown();
   }
 
-  /// Resolves one @-mention: exact URI match first, then server-scoped
-  /// `server/name` (exact, then case-insensitive) and `server/` directory
-  /// listing. Unknown or failed lookups return null so the mention is left
-  /// in place and disclosed, never silently dropped.
-  Future<String?> _resolveMention(String token) async {
-    Map<String, dynamic> list;
-    try {
-      list = await widget.client.request('mcp/resource_list', {});
-    } catch (_) {
-      return null;
-    }
-    final resources = (list['resources'] as List? ?? [])
-        .map((e) => (e as Map).cast<String, dynamic>())
-        .toList();
-    for (final r in resources) {
-      if (r['uri']?.toString() == token) return _readResource(r);
-    }
-    final ref = parseMentionRef(token);
-    if (ref.uri != null || ref.server == null) return null;
-    final mine = resources.where((r) => r['server']?.toString() == ref.server).toList();
-    if (mine.isEmpty) return null;
-    if (ref.list) {
-      final lines = mine
-          .map((r) => '${r['name'] ?? r['uri']} — ${r['uri']}')
-          .toList()
-        ..sort();
-      return 'Resources on ${ref.server}:\n${lines.join('\n')}';
-    }
-    final name = ref.name;
-    if (name == null) return null;
-    for (final r in mine) {
-      if (r['name']?.toString() == name) return _readResource(r);
-    }
-    for (final r in mine) {
-      if ((r['name']?.toString() ?? '').toLowerCase() == name.toLowerCase()) {
-        return _readResource(r);
-      }
-    }
-    return null;
-  }
-
-  Future<String?> _readResource(Map<String, dynamic> r) async {
-    final server = r['server']?.toString() ?? '';
-    final uri = r['uri']?.toString() ?? '';
-    if (server.isEmpty || uri.isEmpty) return null;
-    try {
-      final res = await widget.client.request('mcp/resource_read', {'server': server, 'uri': uri});
-      return res['text']?.toString();
-    } catch (_) {
-      return null;
-    }
-  }
+  /// Resolves one @-mention (delegates to the shared, tested resolver).
+  Future<String?> _resolveMention(String token) => resolveMention(widget.client, token);
 
   void _showHelp() {
     if (!mounted) return;
@@ -612,10 +601,15 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   Widget build(BuildContext context) {
+    final waiting = _approvals.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.thread['title']?.toString() ?? 'Thread'),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Center(child: CodexStatusPill(busy: _busy, waitingApproval: waiting)),
+          ),
           if (_busy)
             IconButton(onPressed: _interrupt, icon: const Icon(Icons.stop_circle_outlined), tooltip: 'Interrupt'),
         ],
@@ -647,26 +641,79 @@ class _ChatPageState extends State<ChatPage> {
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _input,
-                      minLines: 1,
-                      maxLines: 5,
-                      decoration: InputDecoration(
-                        hintText: _busy ? 'Agent is working…' : 'Message Nekomata',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
+                  if (_approvals.isNotEmpty)
+                    ..._approvals.values.map((a) {
+                      final id = a['approval_id']?.toString() ?? '';
+                      final tool = a['tool']?.toString() ?? '';
+                      final kind = a['kind']?.toString() ?? '';
+                      final summary = a['summary']?.toString() ?? '';
+                      final req = a['request'];
+                      final detail = summary.isNotEmpty
+                          ? summary
+                          : (req is Map ? req.toString() : req?.toString() ?? '');
+                      return CodexApprovalCard(
+                        approvalId: id,
+                        title: tool.isNotEmpty ? tool : (kind.isNotEmpty ? kind : 'Approve action?'),
+                        summary: detail,
+                        onDecide: _respondApproval,
+                      );
+                    }),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _input,
+                          minLines: 1,
+                          maxLines: 5,
+                          decoration: InputDecoration(
+                            hintText: _busy
+                                ? 'Agent is working…'
+                                : 'Message Nekomata · @mention resources · / for commands',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onSubmitted: (_) => _send(),
+                        ),
                       ),
-                      onSubmitted: (_) => _send(),
-                    ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        onPressed: _busy ? _interrupt : _send,
+                        tooltip: _busy ? 'Stop' : 'Send',
+                        icon: Icon(_busy ? Icons.stop : Icons.send),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    onPressed: _busy ? null : _send,
-                    icon: const Icon(Icons.send),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      TextButton.icon(
+                        onPressed: _providers.isEmpty ? null : _showModelPicker,
+                        icon: const Icon(Icons.smart_toy_outlined, size: 18),
+                        label: Text(
+                          _modelLabel(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (_selectedProvider != null)
+                        TextButton(
+                          onPressed: () => setState(() {
+                            _selectedProvider = null;
+                            _selectedModel = null;
+                          }),
+                          child: const Text('Default model'),
+                        ),
+                    ],
                   ),
                 ],
               ),

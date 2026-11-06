@@ -7,7 +7,9 @@ nekomata/build/
 .tmp/
 dist/
 nekomata/android/app/src/main/jniLibs/*/libnekomata.so
-/nekomata
 /nekomata.exe
 /cmd/nekomata/nekomata
 /cmd/nekomata/nekomata.exe
+# Root Go binary (without extension) — must not ignore nekomata/ Flutter dir
+/nekomata
+!/nekomata/

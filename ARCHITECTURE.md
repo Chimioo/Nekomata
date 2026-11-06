@@ -48,7 +48,7 @@
   （进程组超时清理）。
 - `cmd/nekomata`: serve/chat/exec/pair/relay/doctor/export/import/version（serve 支持 `--noise xx|ik [--noise-key FILE]` 的 TCP Noise 接入）。
 - `cmd/schemagen`: 生成 `api/schema.json`。
-- `nekomata/`: Flutter UI（NMP TCP/WS 客户端、线程列表、流式聊天、工具卡片、审批弹窗）。
+- `nekomata/`: Flutter UI（NMP TCP/WS 客户端、Codex 三栏 Shell + 项目文件夹边栏 + 空态 composer、设置页权限双开关、流式聊天、工具卡片、内联审批卡、模型选择器）。
 - `scripts/`: 构建与 Android 打包脚本。
 - `Docs/`: 只读参考；`Plan/`: 实现唯一依据。
 
@@ -77,7 +77,7 @@ api（+obs 脱敏）与 transport 承载类型（Noise 接入所需，不含业�
 | 13 Perm/Sandbox/Exec | 完成（P1） | 决策面一致；平台沙箱执行面按能力降级（Windows/Android 为路径+审批） |
 | 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、Noise 承载 `ServeNoiseConn`（XX/IK）、relay 转发；远程 Executor(P3) 未做 |
 | 15 Obs/Security | 完成（P1） | Redact/audit/doctor/inspector + 内建指标（调用计数/延迟直方图/事件吞吐，随 system/info 只读） |
-| 16 CLI/Mobile | CLI 完成；Flutter 交互完成；移动打包脚本 + 预检完成 | Android 交叉编译产物由脚本生成（`doctor --android` 校验 manifest 加固/jniLibs ABI/包名/版本对齐）；Flutter 含线程列表/流式聊天/工具卡片/审批弹窗/elicit 对话框/斜杠命令（/help /interrupt /doctor /compact）/doctor 自检/OAuth 设备码对话框（浏览器跳转+复制兜底）/MCP App 沙箱合约卡/@-引用注入（含 @server/name 与 @server/ 目录）；前台 Service 壳为 M5 增量 |
+| 16 CLI/Mobile | CLI 完成；Flutter 交互完成；移动打包脚本 + 预检完成 | Android 交叉编译产物由脚本生成（`doctor --android` 校验 manifest 加固/jniLibs ABI/包名/版本对齐）；Flutter 含 Codex 三栏 Shell（项目文件夹/搜索/最近/空态 composer `CodexEmptyState`）/设置页权限双开关（`config/read|write` 的 `ask/auto-edit/yolo`，yolo 关闭恢复 prior）/只读模型名录（`provider/list` 大小写兼容）/流式聊天/工具卡片/内联审批卡（`approval/respond allow|deny` + `approval/resolved` 清除，状态徽 Working/Waiting/Idle）/消息级模型选择（`turn/start` 按需带 `provider_id/model`，默认省略）/elicit 对话框/斜杠命令（/help /interrupt /doctor /compact）/doctor 自检/OAuth 设备码对话框（浏览器跳转+复制兜底）/MCP App 沙箱合约卡/@-引用注入（含 @server/name 与 @server/ 目录）；前台 Service 壳为 M5 增量 |
 | 17 Testing | 核心套件+一致性/混沌/评测基线完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）+ 有损链路 attach 零丢零重混沌测试 + 评测基线（离线 Fake 全绿；live 经 env 接入真实 Provider，缺配置自动 skip）；性能基准已建（阈值未冻结，不卡 CI） |
 
 ## 3. 关键不变量（已落实）

@@ -1,11 +1,14 @@
-/// @-mentions of MCP resources in chat input (Plan 09 §4 `@` reference).
-///
-/// A mention is `@` at a word boundary followed by non-space text: a full
-/// URI (`@ui://guide`), a server/name pair (`@docs/guide`), or a server
-/// directory (`@docs/`). Email-like `user@host` tokens (no boundary) are
-/// ignored. Trailing sentence punctuation is stripped. Resolution against
-/// `mcp/resource_list` + `mcp/resource_read` is injected by the caller so
-/// this module stays pure and unit-testable.
+// @-mentions of MCP resources in chat input (Plan 09 §4 `@` reference).
+//
+// A mention is `@` at a word boundary followed by non-space text: a full
+// URI (`@ui://guide`), a server/name pair (`@docs/guide`), or a server
+// directory (`@docs/`). Email-like `user@host` tokens (no boundary) are
+// ignored. Trailing sentence punctuation is stripped. Resolution against
+// `mcp/resource_list` + `mcp/resource_read` is injected by the caller so
+// this module stays pure and unit-testable.
+library;
+import 'nmp_client.dart';
+
 const int maxMentionChars = 4000;
 
 /// Trailing sentence punctuation stripped from mentions.
@@ -81,4 +84,57 @@ class ExpandedMessage {
   const ExpandedMessage(this.text, this.missing);
   final String text;
   final List<String> missing;
+}
+
+/// Resolves one @-mention against the MCP resource directory: exact URI
+/// first, then server-scoped `server/name` (exact, then case-insensitive)
+/// and `server/` directory listing. Unknown or failed lookups return null
+/// so the mention is left in place and disclosed, never silently dropped.
+Future<String?> resolveMention(NmpClientBase client, String token) async {
+  Map<String, dynamic> list;
+  try {
+    list = await client.request('mcp/resource_list', {});
+  } catch (_) {
+    return null;
+  }
+  final resources = (list['resources'] as List? ?? [])
+      .map((e) => (e as Map).cast<String, dynamic>())
+      .toList();
+  for (final r in resources) {
+    if (r['uri']?.toString() == token) return _readMentionResource(client, r);
+  }
+  final ref = parseMentionRef(token);
+  if (ref.uri != null || ref.server == null) return null;
+  final mine = resources.where((r) => r['server']?.toString() == ref.server).toList();
+  if (mine.isEmpty) return null;
+  if (ref.list) {
+    final lines = mine
+        .map((r) => '${r['name'] ?? r['uri']} — ${r['uri']}')
+        .toList()
+      ..sort();
+    return 'Resources on ${ref.server}:\n${lines.join('\n')}';
+  }
+  final name = ref.name;
+  if (name == null) return null;
+  for (final r in mine) {
+    if (r['name']?.toString() == name) return _readMentionResource(client, r);
+  }
+  for (final r in mine) {
+    if ((r['name']?.toString() ?? '').toLowerCase() == name.toLowerCase()) {
+      return _readMentionResource(client, r);
+    }
+  }
+  return null;
+}
+
+Future<String?> _readMentionResource(NmpClientBase client, Map<String, dynamic> r) async {
+  final server = r['server']?.toString() ?? '';
+  final uri = r['uri']?.toString() ?? '';
+  if (server.isEmpty || uri.isEmpty) return null;
+  try {
+    final res = await client.request('mcp/resource_read', {'server': server, 'uri': uri});
+    return res['text']?.toString();
+  } catch (_) {
+    return null;
+  }
 }
