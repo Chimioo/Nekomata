@@ -77,11 +77,14 @@ AppAdvert? advertFromEvent(Map<String, dynamic> e) {
   );
 }
 
-/// Validated app card: metadata only, no HTML execution. The native
-/// sandboxed WebView renders behind this contract when it lands.
+/// Validated app card: metadata plus entry into the sandboxed WebView.
+/// The HTML body itself is never inlined here; [onOpen] pushes the
+/// [McpAppScreen] shell (see mcp_app_view.dart). Null [onOpen] keeps the
+/// metadata-only card (tests, previews).
 class McpAppCard extends StatelessWidget {
-  const McpAppCard({super.key, required this.app});
+  const McpAppCard({super.key, required this.app, this.onOpen});
   final AppAdvert app;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -98,11 +101,21 @@ class McpAppCard extends StatelessWidget {
             child: SelectableText('sha256:${app.sha256}\nCSP: ${app.csp}'),
           ),
           const SizedBox(height: 4),
-          const Align(
-            alignment: Alignment.centerLeft,
-            child: Text('Sandboxed view arrives with the native WebView shell.',
-                style: TextStyle(fontSize: 12)),
-          ),
+          if (onOpen != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: onOpen,
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('Open sandboxed view'),
+              ),
+            )
+          else
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Sandboxed view arrives with the native WebView shell.',
+                  style: TextStyle(fontSize: 12)),
+            ),
         ],
       ),
     );

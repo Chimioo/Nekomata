@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'app_sandbox.dart';
 import 'codex_shell.dart';
+import 'mcp_app_view.dart';
 import 'mentions.dart';
 import 'nmp_client.dart';
 
@@ -838,15 +839,19 @@ class _ChatPageState extends State<ChatPage> {
           ),
         );
       case 'mcp_app_valid':
+        final advert = AppAdvert(
+          server: payload['server']?.toString() ?? '',
+          uri: payload['uri']?.toString() ?? '',
+          mime: payload['mime']?.toString() ?? '',
+          sha256: payload['sha256']?.toString() ?? '',
+          size: (payload['size'] as num? ?? 0).toInt(),
+          csp: payload['csp']?.toString() ?? '',
+        );
         return McpAppCard(
-          app: AppAdvert(
-            server: payload['server']?.toString() ?? '',
-            uri: payload['uri']?.toString() ?? '',
-            mime: payload['mime']?.toString() ?? '',
-            sha256: payload['sha256']?.toString() ?? '',
-            size: (payload['size'] as num? ?? 0).toInt(),
-            csp: payload['csp']?.toString() ?? '',
-          ),
+          app: advert,
+          onOpen: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => McpAppScreen(client: widget.client, app: advert),
+          )),
         );
       case 'mcp_app_blocked':
         return AppWarningCard(
