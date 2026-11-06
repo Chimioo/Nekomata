@@ -146,6 +146,33 @@ func TestAndroidDoctorFlags(t *testing.T) {
 	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-permission-foreground-data-sync"); s != "warn" {
 		t.Fatalf("missing DATA_SYNC perm must warn, got %s", s)
 	}
+	// Service must be private: exported=false required, true/missing warns.
+	exportedTrue := strings.Replace(validManifest, `android:exported="false"`, `android:exported="true"`, 1)
+	dir = writeAndroidFixture(t, exportedTrue, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-service-exported"); s != "warn" {
+		t.Fatalf("exported=true must warn, got %s", s)
+	}
+	noExported := strings.Replace(validManifest, ` android:exported="false"`, "", 1)
+	dir = writeAndroidFixture(t, noExported, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-service-exported"); s != "warn" {
+		t.Fatalf("missing exported must warn, got %s", s)
+	}
+	// Tracked docs in jniLibs are ignored; truly unexpected files still info.
+	dir = writeAndroidFixture(t, validManifest, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if err := os.WriteFile(filepath.Join(dir, "app", "src", "main", "jniLibs", "README.md"), []byte("# jniLibs\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range AndroidDoctor(dir, "0.3.0") {
+		if c.Name == "android-jnilibs" && c.Status == "info" && strings.Contains(c.Detail, "README.md") {
+			t.Fatalf("README.md must be ignored, got %+v", c)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app", "src", "main", "jniLibs", "notes.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-jnilibs"); s != "info" {
+		t.Fatalf("unexpected non-md file must be info, got %s", s)
+	}
 	// Missing manifest -> fail.
 	dir = writeAndroidFixture(t, validManifest, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
 	_ = os.Remove(filepath.Join(dir, "app", "src", "main", "AndroidManifest.xml"))

@@ -22,6 +22,7 @@ type androidManifest struct {
 		ExtractNativeLibs string `xml:"extractNativeLibs,attr"`
 		Services          []struct {
 			Name                  string `xml:"name,attr"`
+			Exported              string `xml:"exported,attr"`
 			ForegroundServiceType string `xml:"foregroundServiceType,attr"`
 		} `xml:"service"`
 	} `xml:"application"`
@@ -88,6 +89,18 @@ func AndroidDoctor(projectRoot, coreVersion string) []DoctorCheck {
 			names = append(names, s.Name)
 		}
 		out = append(out, DoctorCheck{Name: "android-foreground-service", Status: "ok", Detail: "declared: " + strings.Join(names, ",")})
+		hasExportedFalse := false
+		for _, s := range mf.Application.Services {
+			if strings.TrimSpace(s.Exported) == "false" {
+				hasExportedFalse = true
+				break
+			}
+		}
+		if hasExportedFalse {
+			out = append(out, DoctorCheck{Name: "android-service-exported", Status: "ok", Detail: "service android:exported=false"})
+		} else {
+			out = append(out, DoctorCheck{Name: "android-service-exported", Status: "warn", Detail: "service should set android:exported=false (private M5 Core entrypoint)"})
+		}
 		hasType, hasDataSync := false, false
 		types := make([]string, 0, len(mf.Application.Services))
 		for _, s := range mf.Application.Services {
@@ -174,6 +187,11 @@ func checkJNILibs(dir string) []DoctorCheck {
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
+			// Tracked docs (README.md etc.) are not ABI dirs; ignore them so
+			// doctor stays clean while still flagging truly unexpected files.
+			if strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+				continue
+			}
 			out = append(out, DoctorCheck{Name: "android-jnilibs", Status: "info", Detail: "unexpected file: " + e.Name()})
 			continue
 		}
