@@ -125,6 +125,7 @@ func runServe(args []string) {
 	useTLS := fs.Bool("tls", false, "enable TLS")
 	noiseMode := fs.String("noise", "", "wrap TCP/WS with Noise E2E (xx|ik)")
 	noiseKey := fs.String("noise-key", "", "32-byte static key file (raw|base64|hex); generated per boot if absent (IK needs a stable file)")
+	bootstrapToken := fs.String("bootstrap-token", "", "per-boot loopback UI token (M5 Keystore custody); env NEKOMATA_BOOTSTRAP_TOKEN fallback; empty disables")
 	project := fs.String("project", ".", "project directory")
 	_ = fs.Parse(args)
 
@@ -149,6 +150,14 @@ func runServe(args []string) {
 		}
 	} else {
 		gw = gateway.New(b.Svc)
+	}
+	// M5 Keystore custody: the per-boot loopback UI token authenticates the
+	// UI at initialize (see gateway/bootstrap.go). Flag wins, environment
+	// falls back; the value itself is never logged.
+	bootTok := resolveBootstrapToken(*bootstrapToken)
+	gw.SetBootstrapToken(bootTok)
+	if bootTok != "" {
+		fmt.Fprintln(os.Stderr, "nekomata serve: bootstrap token set (per-boot, memory only)")
 	}
 	b.Rt.Approver = &gatewayBroker{gw: gw, timeout: 5 * time.Minute}
 	b.Elicitor.Set(&gatewayElicitor{gw: gw})
@@ -315,6 +324,16 @@ func runServe(args []string) {
 		<-ctx.Done()
 	}
 	_ = b.St.Checkpoint(context.Background())
+}
+
+// resolveBootstrapToken implements the --bootstrap-token /
+// NEKOMATA_BOOTSTRAP_TOKEN precedence (Plan 16 §3, M5 UI custody):
+// explicit flag wins, trimmed environment falls back, empty disables.
+func resolveBootstrapToken(flagVal string) string {
+	if strings.TrimSpace(flagVal) != "" {
+		return strings.TrimSpace(flagVal)
+	}
+	return strings.TrimSpace(os.Getenv("NEKOMATA_BOOTSTRAP_TOKEN"))
 }
 
 // parseNoiseMode maps --noise to a responder role (Plan M6: only responder

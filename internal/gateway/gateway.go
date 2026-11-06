@@ -35,7 +35,12 @@ type Server struct {
 	conns   sync.Map // connID -> *connState
 	// RateLimit is the per-connection method budget per minute (remote only).
 	RateLimit int
-	metrics *obs.Metrics
+	metrics   *obs.Metrics
+	// bootstrapToken gates loopback UI authentication (M5 Keystore custody,
+	// see bootstrap.go). Empty disables the check.
+	bootstrapToken string
+	// bootstrapped tracks connIDs that presented the token at initialize.
+	bootstrapped map[string]bool
 }
 
 func New(core api.CoreService) *Server {
@@ -100,6 +105,11 @@ func (s *Server) Metrics() map[string]any {
 
 func (s *Server) Dispatch(ctx context.Context, connID string, req api.Request) (any, *api.RPCError) {
 	start := time.Now()
+	if rpcErr := s.checkBootstrap(connID, req); rpcErr != nil {
+		s.audit(map[string]any{"method": req.Method, "conn": connID, "ok": false, "error": "bootstrap", "latency_ms": time.Since(start).Milliseconds()})
+		s.metrics.RecordCall(req.Method, 0, true)
+		return nil, rpcErr
+	}
 	if !authorize(s.connScope(connID), req.Method) {
 		s.audit(map[string]any{"method": req.Method, "conn": connID, "ok": false, "error": "scope", "latency_ms": time.Since(start).Milliseconds()})
 		s.metrics.RecordCall(req.Method, 0, true)
@@ -109,7 +119,11 @@ func (s *Server) Dispatch(ctx context.Context, connID string, req api.Request) (
 	ok := rpcErr == nil
 	latMs := time.Since(start).Milliseconds()
 	rec := map[string]any{"method": req.Method, "conn": connID, "ok": ok, "latency_ms": latMs}
-	if req.Method != "provider/setSecret" && len(req.Params) > 0 {
+	// provider/setSecret params are never logged (write-only secrets); an
+	// initialize carrying a bootstrap token is excluded for the same reason
+	// (the token lives in memory only — obs.Redact masks the key anywhere
+	// else as defense in depth).
+	if req.Method != "provider/setSecret" && len(req.Params) > 0 && pstr(params(req), "bootstrap_token") == "" {
 		if b, err := json.Marshal(req.Params); err == nil {
 			rec["params"] = obs.Redact(string(b))
 		}
@@ -857,6 +871,7 @@ func (s *Server) RemoveConn(connID string) {
 	delete(s.subs, connID)
 	delete(s.sessions, connID)
 	delete(s.scopes, connID)
+	delete(s.bootstrapped, connID)
 	if threadID != "" {
 		delete(s.presence[threadID], connID)
 	}

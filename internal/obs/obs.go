@@ -19,6 +19,11 @@ var (
 	secretK  = regexp.MustCompile(`(?i)(api[_-]?key|token|secret|passwd|password|auth|bearer)\s*[:=]\s*([^\s",;]+)`)
 	highEnt  = regexp.MustCompile(`\b[A-Za-z0-9_\-+/=]{32,}\b`)
 	bearerRe = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9_\-.~+/=]{8,}`)
+	// Per-boot loopback UI token (M5 Keystore custody): JSON-quoted values
+	// are not covered by secretK (the quote breaks its separator match),
+	// so mask the key explicitly. The gateway also excludes initialize
+	// params carrying the token from audit records entirely.
+	bootstrapRe = regexp.MustCompile(`(?i)"bootstrap_token"\s*:\s*"[^"]*"`)
 )
 
 func truncate(s string, n int) string {
@@ -38,6 +43,7 @@ func Redact(s string) string {
 	}
 	out := pemRe.ReplaceAllString(s, "[REDACTED-PEM]")
 	out = secretK.ReplaceAllString(out, "$1=[REDACTED]")
+	out = bootstrapRe.ReplaceAllString(out, `"bootstrap_token":"[REDACTED]"`)
 	out = bearerRe.ReplaceAllString(out, "Bearer [REDACTED]")
 	// secret://name-or-value -> secret://[REDACTED]
 	out = regexp.MustCompile(`secret://[^\s",;]+`).ReplaceAllString(out, "secret://[REDACTED]")

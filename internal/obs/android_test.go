@@ -12,6 +12,7 @@ const validManifest = `<manifest xmlns:android="http://schemas.android.com/apk/r
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <application android:label="nekomata" android:extractNativeLibs="true">
         <service android:name=".CoreService" android:exported="false" android:foregroundServiceType="dataSync"/>
     </application>
@@ -145,6 +146,31 @@ func TestAndroidDoctorFlags(t *testing.T) {
 	dir = writeAndroidFixture(t, noDataSync, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
 	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-permission-foreground-data-sync"); s != "warn" {
 		t.Fatalf("missing DATA_SYNC perm must warn, got %s", s)
+	}
+	// Battery exemption permission missing -> warn; guidance is always info.
+	noBatt := strings.Replace(validManifest, "    <uses-permission android:name=\"android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS\"/>\n", "", 1)
+	dir = writeAndroidFixture(t, noBatt, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-permission-battery-optimizations"); s != "warn" {
+		t.Fatalf("missing battery perm must warn, got %s", s)
+	}
+	dir = writeAndroidFixture(t, validManifest, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	got = AndroidDoctor(dir, "0.3.0")
+	if s, _ := statusOf(got, "android-permission-battery-optimizations"); s != "ok" {
+		t.Fatalf("declared battery perm must be ok, got %+v", got)
+	}
+	if s, ok := statusOf(got, "android-battery"); s != "info" || !ok {
+		t.Fatalf("battery guidance must be info, got %+v", got)
+	}
+	found := false
+	for _, c := range got {
+		if c.Name == "android-battery" &&
+			strings.Contains(c.Detail, "ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS") &&
+			strings.Contains(c.Detail, "Unrestricted") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("battery guidance must name the intent and the Settings path: %+v", got)
 	}
 	// Service must be private: exported=false required, true/missing warns.
 	exportedTrue := strings.Replace(validManifest, `android:exported="false"`, `android:exported="true"`, 1)

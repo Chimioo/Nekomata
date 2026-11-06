@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import java.io.File
 import java.net.ServerSocket
+import java.util.UUID
 
 /**
  * Minimal M5 foreground-service shell (Plan 16 §3, default方案A).
@@ -28,10 +29,19 @@ import java.net.ServerSocket
  * Flutter side via the blob channel); Keystore stays UI-owned (Plan 04 §4),
  * the Core never touches the Java Keystore. Root `su` is intentionally
  * unsupported here.
+ *
+ * M5 Keystore custody (Plan 04 §4 / 16 §3): per boot the service mints a
+ * random [EXTRA_BOOTSTRAP_TOKEN], hands it to the UI via the start Intent
+ * extra and to the Core via process environment
+ * (`NEKOMATA_BOOTSTRAP_TOKEN`). The UI presents it at `initialize` (see
+ * `gateway/bootstrap.go`); the Core holds it in memory only and never
+ * logs it. A foreign loopback process cannot guess it, so it cannot
+ * impersonate the UI to push secrets via `provider/setSecret`.
  */
 class CoreService : Service() {
     private var core: Process? = null
     private var port: Int = 0
+    private var bootstrapToken: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,7 +55,10 @@ class CoreService : Service() {
         val wantPort = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
         if (core == null) {
             port = if (wantPort > 0) wantPort else pickPort()
-            val ok = startCore(port)
+            // Per-boot token, also visible to the UI via the start Intent.
+            bootstrapToken = intent?.getStringExtra(EXTRA_BOOTSTRAP_TOKEN)
+                ?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val ok = startCore(port, bootstrapToken)
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             mgr.notify(NOTIF_ID, buildNotification(if (ok) "Core 127.0.0.1:$port" else "Core failed to start"))
             if (!ok) stopSelf()
@@ -73,7 +86,7 @@ class CoreService : Service() {
         return dir
     }
 
-    private fun startCore(port: Int): Boolean {
+    private fun startCore(port: Int, token: String): Boolean {
         return try {
             val lib = File(applicationInfo.nativeLibraryDir, "libnekomata.so")
             if (!lib.exists()) return false
@@ -85,6 +98,9 @@ class CoreService : Service() {
                 "--listen", "127.0.0.1:$port",
                 "--project", projectDir().absolutePath,
             )
+            // Token via environment (never argv: argv leaks into logcat and
+            // process listings); the Core reads NEKOMATA_BOOTSTRAP_TOKEN.
+            pb.environment()["NEKOMATA_BOOTSTRAP_TOKEN"] = token
             pb.directory(projectDir())
             pb.redirectErrorStream(true)
             core = pb.start()
@@ -129,6 +145,11 @@ class CoreService : Service() {
 
     companion object {
         const val EXTRA_PORT = "nekomata_port"
+
+        /** Per-boot loopback UI token (M5 Keystore custody). The UI reads
+         * this extra from the start Intent and presents it at `initialize`;
+         * the service passes the same value to the Core via environment. */
+        const val EXTRA_BOOTSTRAP_TOKEN = "nekomata_bootstrap_token"
         private const val CHANNEL_ID = "nekomata-core"
         private const val NOTIF_ID = 1701
     }

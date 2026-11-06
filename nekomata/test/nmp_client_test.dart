@@ -67,6 +67,44 @@ Future<ServerSocket> _serveNoiseXX({
   return server;
 }
 
+/// Minimal plaintext-TCP responder: one JSON line per frame. Captures the
+/// first (initialize) request params for bootstrap-token assertions.
+Future<ServerSocket> _servePlain({
+  required Completer<Map<String, dynamic>> gotInitialize,
+}) async {
+  final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  unawaited(Future(() async {
+    final sock = await server.first;
+    var buf = '';
+    final lines = StreamController<String>();
+    sock.cast<List<int>>().transform(utf8.decoder).listen((chunk) {
+      buf += chunk;
+      var idx = buf.indexOf('\n');
+      while (idx >= 0) {
+        final line = buf.substring(0, idx).trim();
+        buf = buf.substring(idx + 1);
+        if (line.isNotEmpty) lines.add(line);
+        idx = buf.indexOf('\n');
+      }
+    }, onDone: () => lines.close());
+    final queue = StreamIterator(lines.stream);
+    if (!await queue.moveNext().timeout(const Duration(seconds: 15))) {
+      throw StateError('responder: eof');
+    }
+    final reqJson =
+        jsonDecode(queue.current) as Map<String, dynamic>;
+    gotInitialize.complete(
+        (reqJson['params'] as Map?)?.cast<String, dynamic>() ??
+            <String, dynamic>{});
+    final id = reqJson['id']?.toString() ?? 'req-1';
+    sock.add(utf8.encode(
+        '${jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': {'ok': true}})}\n'));
+    await sock.flush();
+    await sock.close();
+  }));
+  return server;
+}
+
 void main() {
   group('NmpClient TLS scope', () {
     test('TCP+TLS fails closed instead of silently plaintext', () async {
@@ -201,6 +239,35 @@ void main() {
       await client.connect();
       expect(client.noiseActive, isTrue);
       expect(client.noiseLocalPub, clientStatic.pub);
+      await client.close();
+      await server.close();
+    });
+  });
+
+  group('NmpClient bootstrap token (M5 Keystore custody)', () {
+    test('token is sent inside initialize params', () async {
+      final gotParams = Completer<Map<String, dynamic>>();
+      final server = await _servePlain(gotInitialize: gotParams);
+      final client = NmpClient(
+        host: '127.0.0.1',
+        port: server.port,
+        bootstrapToken: 'per-boot-secret',
+      );
+      await client.connect();
+      final params = await gotParams.future;
+      expect(params['bootstrap_token'], 'per-boot-secret');
+      expect(params['protocol'], 'nmp/1.0');
+      await client.close();
+      await server.close();
+    });
+
+    test('absent token omits the param (desktop default)', () async {
+      final gotParams = Completer<Map<String, dynamic>>();
+      final server = await _servePlain(gotInitialize: gotParams);
+      final client = NmpClient(host: '127.0.0.1', port: server.port);
+      await client.connect();
+      final params = await gotParams.future;
+      expect(params.containsKey('bootstrap_token'), isFalse);
       await client.close();
       await server.close();
     });

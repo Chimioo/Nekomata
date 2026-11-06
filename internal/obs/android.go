@@ -130,6 +130,17 @@ func AndroidDoctor(projectRoot, coreVersion string) []DoctorCheck {
 				out = append(out, DoctorCheck{Name: "android-permission-foreground-data-sync", Status: "warn", Detail: "dataSync service type without FOREGROUND_SERVICE_DATA_SYNC permission (Android 14+)"})
 			}
 		}
+		// Battery exemption (Plan 16 §3): firing
+		// ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS requires the
+		// manifest permission; without it the runtime request throws.
+		if hasPerm("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS") {
+			out = append(out, DoctorCheck{Name: "android-permission-battery-optimizations", Status: "ok", Detail: "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS declared"})
+		} else {
+			out = append(out, DoctorCheck{Name: "android-permission-battery-optimizations", Status: "warn", Detail: "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS not declared (exemption request needs it)"})
+		}
+		// The grant itself is runtime-only: doctor without a device can only
+		// print the operator steps, never verify them.
+		out = append(out, DoctorCheck{Name: "android-battery", Status: "info", Detail: "Doze/App Standby stalls the loopback Core: request exemption via ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS with package:<applicationId> URI (or Settings > Apps > Nekomata > Battery > Unrestricted); grant is user-approved at runtime and unverifiable without a device"})
 	} else {
 		out = append(out, DoctorCheck{Name: "android-foreground-service", Status: "info", Detail: "no <service> declared (M5 foreground-service shell pending)"})
 		out = append(out, DoctorCheck{Name: "android-foreground-service-type", Status: "info", Detail: "no <service> declared (M5 shell pending)"})

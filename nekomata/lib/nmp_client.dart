@@ -25,6 +25,7 @@ class NmpClient implements NmpClientBase {
     this.noiseMode,
     this.noiseStatic,
     this.noisePeerStatic,
+    this.bootstrapToken,
   });
 
   final String host;
@@ -44,6 +45,12 @@ class NmpClient implements NmpClientBase {
 
   /// Responder 32-byte static public key for IK (QR-preset noise_pub).
   final Uint8List? noisePeerStatic;
+
+  /// Per-boot loopback UI token (M5 Keystore custody, mirrors serve
+  /// --bootstrap-token). When non-empty it is sent once, inside the
+  /// `initialize` params; the Core holds it in memory only and never
+  /// logs it. Null/empty disables (desktop default).
+  final String? bootstrapToken;
 
   Socket? _socket;
   WebSocket? _ws;
@@ -134,6 +141,8 @@ class NmpClient implements NmpClientBase {
       'protocol': 'nmp/1.0',
       'client': {'name': 'nekomata-flutter', 'version': '0.3.0', 'platform': Platform.operatingSystem},
       'capabilities': {'mcpApps': true, 'images': true, 'notifications': true},
+      if (bootstrapToken != null && bootstrapToken!.isNotEmpty)
+        'bootstrap_token': bootstrapToken!,
     });
     _status.add('ready');
   }

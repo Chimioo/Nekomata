@@ -6,6 +6,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Battery exemption request (Plan 16 §3): firing
+         ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS requires this
+         permission; Doze/App Standby otherwise stalls the loopback Core.
+         The exemption itself is user-granted at runtime (see doctor
+         android-battery). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <application
         android:label="nekomata"
         android:name="${applicationName}"

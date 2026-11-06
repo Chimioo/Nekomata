@@ -43,6 +43,7 @@ class _EndpointPageState extends State<EndpointPage> {
   final _port = TextEditingController(text: '7788');
   final _noiseLocal = TextEditingController();
   final _noisePeer = TextEditingController();
+  final _bootstrap = TextEditingController();
   String _noiseMode = 'off';
   bool _ws = false;
   bool _busy = false;
@@ -63,6 +64,7 @@ class _EndpointPageState extends State<EndpointPage> {
     _port.dispose();
     _noiseLocal.dispose();
     _noisePeer.dispose();
+    _bootstrap.dispose();
     super.dispose();
   }
 
@@ -100,6 +102,8 @@ class _EndpointPageState extends State<EndpointPage> {
       noiseMode: _noiseMode == 'off' ? null : _noiseMode,
       noiseStatic: localKey,
       noisePeerStatic: peerKey,
+      bootstrapToken:
+          _bootstrap.text.trim().isEmpty ? null : _bootstrap.text.trim(),
     );
     try {
       await client.connect();
@@ -192,6 +196,15 @@ class _EndpointPageState extends State<EndpointPage> {
                   ),
                 ),
               ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: _bootstrap,
+                decoration: const InputDecoration(
+                  labelText: 'Bootstrap token (optional, M5)',
+                  hintText: 'per-boot token from CoreService; empty = disabled',
+                  border: OutlineInputBorder(),
+                ),
+              ),
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: _busy ? null : _connect,
