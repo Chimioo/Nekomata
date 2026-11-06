@@ -1,9 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- Foreground-service shell hosts the Core process (M5). The service
-         class itself lands with the M5 Kotlin shell; the permission and
-         extractNativeLibs below are already required. -->
+    <!-- M5 foreground-service shell: CoreService hosts the Core process
+         (Plan 16 §3, default方案A). extractNativeLibs=true is required for
+         exec-from-nativeLibraryDir (see doctor android-extract). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
         android:label="nekomata"
         android:name="${applicationName}"
@@ -36,6 +38,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <service
+            android:name=".CoreService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
