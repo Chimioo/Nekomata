@@ -1,4 +1,4 @@
-package com.example.nekomata
+package app.nekomata.core
 
 import android.app.Notification
 import android.app.NotificationChannel

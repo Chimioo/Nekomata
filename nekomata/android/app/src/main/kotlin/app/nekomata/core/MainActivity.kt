@@ -1,4 +1,4 @@
-package com.example.nekomata
+package app.nekomata.core
 
 import io.flutter.embedding.android.FlutterActivity
 
