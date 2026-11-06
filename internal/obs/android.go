@@ -21,7 +21,8 @@ type androidManifest struct {
 	Application struct {
 		ExtractNativeLibs string `xml:"extractNativeLibs,attr"`
 		Services          []struct {
-			Name string `xml:"name,attr"`
+			Name                  string `xml:"name,attr"`
+			ForegroundServiceType string `xml:"foregroundServiceType,attr"`
 		} `xml:"service"`
 	} `xml:"application"`
 }
@@ -87,8 +88,38 @@ func AndroidDoctor(projectRoot, coreVersion string) []DoctorCheck {
 			names = append(names, s.Name)
 		}
 		out = append(out, DoctorCheck{Name: "android-foreground-service", Status: "ok", Detail: "declared: " + strings.Join(names, ",")})
+		hasType, hasDataSync := false, false
+		types := make([]string, 0, len(mf.Application.Services))
+		for _, s := range mf.Application.Services {
+			t := strings.TrimSpace(s.ForegroundServiceType)
+			if t != "" {
+				hasType = true
+				types = append(types, t)
+			}
+			if strings.Contains(strings.ToLower(t), "datasync") {
+				hasDataSync = true
+			}
+		}
+		if hasType {
+			out = append(out, DoctorCheck{Name: "android-foreground-service-type", Status: "ok", Detail: "type: " + strings.Join(types, ",")})
+		} else {
+			out = append(out, DoctorCheck{Name: "android-foreground-service-type", Status: "warn", Detail: "service missing foregroundServiceType (Android 14+ requires a type; M5 uses dataSync)"})
+		}
+		if hasPerm("android.permission.POST_NOTIFICATIONS") {
+			out = append(out, DoctorCheck{Name: "android-permission-notifications", Status: "ok", Detail: "POST_NOTIFICATIONS declared"})
+		} else {
+			out = append(out, DoctorCheck{Name: "android-permission-notifications", Status: "warn", Detail: "POST_NOTIFICATIONS not declared (foreground notification needs it on Android 13+)"})
+		}
+		if hasDataSync {
+			if hasPerm("android.permission.FOREGROUND_SERVICE_DATA_SYNC") {
+				out = append(out, DoctorCheck{Name: "android-permission-foreground-data-sync", Status: "ok", Detail: "FOREGROUND_SERVICE_DATA_SYNC declared"})
+			} else {
+				out = append(out, DoctorCheck{Name: "android-permission-foreground-data-sync", Status: "warn", Detail: "dataSync service type without FOREGROUND_SERVICE_DATA_SYNC permission (Android 14+)"})
+			}
+		}
 	} else {
 		out = append(out, DoctorCheck{Name: "android-foreground-service", Status: "info", Detail: "no <service> declared (M5 foreground-service shell pending)"})
+		out = append(out, DoctorCheck{Name: "android-foreground-service-type", Status: "info", Detail: "no <service> declared (M5 shell pending)"})
 	}
 
 	// applicationId / namespace sanity (Flutter projects keep both in

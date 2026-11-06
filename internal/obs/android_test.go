@@ -10,8 +10,10 @@ import (
 const validManifest = `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.nekomata.core">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:label="nekomata" android:extractNativeLibs="true">
-        <service android:name=".CoreService" android:exported="false"/>
+        <service android:name=".CoreService" android:exported="false" android:foregroundServiceType="dataSync"/>
     </application>
 </manifest>
 `
@@ -114,16 +116,35 @@ func TestAndroidDoctorFlags(t *testing.T) {
 	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-version"); s != "warn" {
 		t.Fatalf("drift must warn, got %s", s)
 	}
-	noSvc := strings.Replace(validManifest, "        <service android:name=\".CoreService\" android:exported=\"false\"/>\n", "", 1)
+	noSvc := strings.Replace(validManifest, "        <service android:name=\".CoreService\" android:exported=\"false\" android:foregroundServiceType=\"dataSync\"/>\n", "", 1)
 	dir = writeAndroidFixture(t, noSvc, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
 	got := AndroidDoctor(dir, "0.3.0")
 	if s, _ := statusOf(got, "android-foreground-service"); s != "info" {
 		t.Fatalf("absent service must be info, got %+v", got)
 	}
+	if s, _ := statusOf(got, "android-foreground-service-type"); s != "info" {
+		t.Fatalf("absent service type must be info, got %+v", got)
+	}
 	for _, c := range got {
 		if c.Status == "fail" {
 			t.Fatalf("absent service must not fail: %+v", c)
 		}
+	}
+	// Service without type -> warn; missing notification/data-sync perms -> warn.
+	noType := strings.Replace(validManifest, ` android:foregroundServiceType="dataSync"`, "", 1)
+	dir = writeAndroidFixture(t, noType, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-foreground-service-type"); s != "warn" {
+		t.Fatalf("missing service type must warn, got %s", s)
+	}
+	noNotif := strings.Replace(validManifest, "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\"/>\n", "", 1)
+	dir = writeAndroidFixture(t, noNotif, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-permission-notifications"); s != "warn" {
+		t.Fatalf("missing POST_NOTIFICATIONS must warn, got %s", s)
+	}
+	noDataSync := strings.Replace(validManifest, "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE_DATA_SYNC\"/>\n", "", 1)
+	dir = writeAndroidFixture(t, noDataSync, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
+	if s, _ := statusOf(AndroidDoctor(dir, "0.3.0"), "android-permission-foreground-data-sync"); s != "warn" {
+		t.Fatalf("missing DATA_SYNC perm must warn, got %s", s)
 	}
 	// Missing manifest -> fail.
 	dir = writeAndroidFixture(t, validManifest, validGradle, "version: 0.3.0+1\n", map[string][]byte{"arm64-v8a": elfLib()})
