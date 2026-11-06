@@ -10,9 +10,9 @@ import (
 	"nekomata/internal/store"
 )
 
-// Baseline fixtures: 10k history items (Plan 17 §5 / 03 §8). Benchmarks are
-// informational until the baseline freezes; they must not fail CI on
-// absolute thresholds, only report.
+// Baseline fixtures: 10k history items (Plan 17 §5 / 03 §8). Report-only
+// companion to the frozen gate in internal/perf (TestFrozenBaseline):
+// tune and inspect here, enforce there.
 func seedBulk(t *testing.B, st store.Store, tid string, n int) {
 	t.Helper()
 	ctx := context.Background()

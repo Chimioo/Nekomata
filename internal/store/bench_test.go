@@ -9,7 +9,8 @@ import (
 )
 
 // Storage baselines (Plan 17 §5 / 03 §8): 10k item load and FTS LIMIT50.
-// Informational until the baseline freezes; no absolute assertions.
+// Report-only companions to the frozen gate in internal/perf
+// (TestFrozenBaseline): tune and inspect here, enforce there.
 func seedItems10k(b *testing.B, st Store, tid string) {
 	b.Helper()
 	ctx := context.Background()
