@@ -46,7 +46,9 @@
 - `internal/obs`: `Redact`、JSONL 审计、slog、请求快照 Inspector、doctor（磁盘/DNS/
   时钟/沙箱/可写）。
 - `internal/sandbox`, `internal/exec`: 能力降级矩阵、路径规范化/逃逸拒绝、LocalExecutor
-  （进程组超时清理）。
+  （进程组超时清理）、RemoteExecutor（Core→Core：TCP/WS + 可选 Noise XX/IK +
+  bootstrap token，经 `executor/run` 执行、`executor/list` 取平台；冻结 14 §5
+  选项 A-minimal，FS 复用既有 `fs/*`+`blob/*`，不另起双轨）。
 - `internal/perf`: 冻结的性能基线表（`Baselines`，零依赖）+ `TestFrozenBaseline` CI 门
   （10k 夹具与 store/ctxeng 的 report-only 基准同构，双后端实测；测试代码依赖
   store/ctxeng/domain/provider）。
@@ -60,7 +62,9 @@
 domain+标准库/声明依赖；`ctxeng` 依赖 domain/store/config 接口；`agent` 依赖
 domain/ctxeng/provider/tool/perm/hook/store/mcp/skill/memory 接口；`gateway` 仅依赖
 api（+obs 脱敏）与 transport 承载类型（Noise 接入所需，不含业务状态）；
-`transport` 仅依赖 api 与 stdlib `noise` 原语；`internal/noise` 零 internal 依赖。
+`transport` 仅依赖 api 与 stdlib `noise` 原语；`internal/noise` 零 internal 依赖；
+`exec` 另依赖 transport/noise 做 RemoteExecutor（transport 不依赖 exec，无环；
+网关侧以无依赖的 `LocalRun` 函数字段接入，不反向依赖 exec）。
 
 ## 2. 模块实现状态
 
@@ -79,7 +83,7 @@ api（+obs 脱敏）与 transport 承载类型（Noise 接入所需，不含业�
 | 11 Hook | 完成 | command/http/builtin、合并规则、secret_scan 默认启用 |
 | 12 Memory | 完成 | 三层隔离、写模式、去重、注入、衰减、离线整理（opt-in 批量去重+归档）、NMP 读写 |
 | 13 Perm/Sandbox/Exec | 完成（P1） | 决策面一致；平台沙箱执行面按能力降级（Windows/Android 为路径+审批） |
-| 14 Gateway/Transport/Executor/Relay | 核心完成 | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、Noise 承载 `ServeNoiseConn`（XX/IK）、relay 转发；远程 Executor(P3) 未做 |
+| 14 Gateway/Transport/Executor/Relay | 完成（P3 闭环） | 方法表、认证/scope/审计/限流、TCP/UDS/WS/stdio、Noise 承载 `ServeNoiseConn`（XX/IK）、relay 转发；远程 Executor：`executor/run`（opt-in `serve --executor-run`，exec-proxy 专属/admin 蕴含，超时→124/参数上限/10min 钳）+ `RemoteExecutor` 拨号端（TCP/WS、Noise、bootstrap token，`executor/list` 取平台） |
 | 15 Obs/Security | 完成（P1） | Redact/audit/doctor/inspector + 内建指标（调用计数/延迟直方图/事件吞吐，随 system/info 只读） |
 | 16 CLI/Mobile | CLI 完成；Flutter 交互完成（含 Noise E2E）；移动打包脚本 + 预检完成 | Android 交叉编译产物由脚本生成（`doctor --android` 校验 manifest 加固/service 导出与类型/通知权限/jniLibs ABI（忽略文档）/Android 包名 `app.nekomata.core`/版本对齐）；Flutter 含 Codex 三栏 Shell（项目文件夹/搜索/最近/空态 composer `CodexEmptyState`）/连接页 Noise 选择器（off/xx/ik + 本地静态键（空=每连临时）+ IK 对端 `noise_pub`，键格式 raw/base64/hex 与 serve `--noise-key` 一致；握手各一条 base64 帧，TCP 行定界、WS 消息导向，AD `nmp/v1`，与 Go `NoiseConn` 逐字节互操作：TCP/WS 双闭环已对真实 Core 验证，明文连 Noise Core 被拒、无静默回退）/Dart Noise 原语（`lib/noise.dart`：协议名/HKDF/nonce 4零+BE64/转录绑定/token 顺序与 Go 逐行对应，Go 向量回归：HKDF/AES-GCM 精确密文/X25519）/设置页权限双开关（`config/read|write` 的 `ask/auto-edit/yolo`，yolo 关闭恢复 prior）/只读模型名录（`provider/list` 大小写兼容）/流式聊天/工具卡片/内联审批卡（`approval/respond allow|deny` + `approval/resolved` 清除，状态徽 Working/Waiting/Idle）/消息级模型选择（`turn/start` 按需带 `provider_id/model`，默认省略）/elicit 对话框/斜杠命令（/help /interrupt /doctor /compact）/doctor 自检/OAuth 设备码对话框（浏览器跳转+复制兜底）/MCP App 沙箱合约卡 + 原生 WebView 沙箱渲染（`McpAppScreen/View`）/@-引用注入（含 @server/name 与 @server/ 目录）；前台 Service 壳已落地（`CoreService` + manifest `dataSync`/`exported=false` + doctor `android-foreground-service(-type)/service-exported: ok` + 包名 `app.nekomata.core: ok`，真机 exec/SELinux spike 待验证） |
 | 17 Testing | 核心套件+一致性/混沌/评测基线完成 | 单测/表驱动/WS/gateway/agent 场景 + 6 个 fuzz 目标种子语料（随 `go test` 跑）+ 有损链路 attach 零丢零重混沌测试 + 评测基线（离线 Fake 全绿；live 经 env 接入真实 Provider，缺配置自动 skip）；性能基线已冻结（`internal/perf`：`TestFrozenBaseline` 随 `go test ./...` 强制执行，默认 + nosqlite 双后端，时间顶（4–6x 余量）+ 分配顶（~2x，跨机器稳定）） |
@@ -147,7 +151,7 @@ model = "deepseek-chat"
 ## 6. 已知边界 / 后续增量
 
 - Noise IK/XX E2E：握手原语、Noise 承载 `NoiseConn`、网关 `ServeNoiseConn`、serve TCP/WS 接入（`--noise xx|ik [--noise-key FILE]`）、中继出站加密、CLI chat TCP/WS 接入、Flutter Dart UI 侧接入（`lib/noise.dart` + `NmpClient` 握手/成帧 + 连接页选择器，TCP/WS 双闭环已对真实 Core 验证；`internal/noise` 纯 stdlib 实现 + base64 成帧 + relay 隧道证明中继只见密文）均已落地；剩余为运营侧（IK 对端公钥分发/轮换流程）随配对流程细化。
-- 远程 Executor（Core→Core）与手机无障碍自动化（M7/P3）未实现。
+- 远程 Executor（Core→Core）已落地（上条）；手机无障碍自动化（M7/P3）未实现。
 - MCP Apps：Core 侧事件面与管理通道已落地（ui:// HTML 读取扇出 `mcp/app{server,uri,mime,sha256,size,csp}` 事件 + `mcp/app_call` 经 wire 名路由回 MCP）；OAuth 设备码/授权码/轮换/自动刷新/启动恢复已落地（`mcp/oauth_start` 管理员启动 + `mcp/oauthCallback` 兑换/单次限速轮询 + `mcp/oauth_refresh` 凭存储轮换 + 调用前懒刷新 + 启动时重建 headers/过期；token 三元组进 secret store，吊销清库；失败保旧 token）；UI 侧沙箱合约、系统浏览器跳转与原生 WebView 沙箱渲染已落地（事件 allow-list 校验 + 违规警告卡 + `OAuthDialog` 外部浏览器打开 + `McpAppScreen/View`：`resource_read` 拉取后验 sha256（失配转警告卡，字节永不渲染）、无 baseUrl 不透明源渲染、全拒绝导航、唯一 `Nekomata` JS 通道桥接 `mcp/app_call` 且 server 由宿主钉死、结果经 `__nekomataResolve/Reject` 回页面；广告 CSP `default-src 'none'` 不注入 meta——会杀死 §5 要求的脚本交互且页面可自 strip，真正约束在承载层执行）。
 - 成本价表已落地（`$NEKOMATA_HOME/pricing.toml` 可配，usage/turn_stats 记 `cost_micro`，未知模型记 0 并标 `unpriced`）；OTel/Prometheus（可选、默认关）未引入，内建无依赖指标已落地（网关调用计数/延迟直方图/事件吞吐，随 `system/info` 只读）；nightly 评测框架已落地（离线 Fake 基线 + env 驱动 live 接入，缺配置自动 skip）；fuzz 种子语料已随单测跑（domain/transport/provider/skill/config/exec），有损链路 attach 零丢零重混沌测试已进 CI，性能基线已冻结（`internal/perf` 的 `Baselines` 表 + `TestFrozenBaseline` 门，随 §7 执行；默认/sqlite-mem 与 nosqlite 双后端实测见该包注释）。
 - Android 前台 Service 壳（`CoreService`：`nativeLibraryDir/libnekomata.so` 经 `Runtime.exec()` 拉起、loopback 随机端口、`filesDir/project` 私有目录、kill→restart 经 attach 恢复）与 manifest service/`dataSync`/通知权限/电池豁免请求权限 + jniLibs 入库（`scripts/build-android.sh`，产物不提交）已落地；M5 非设备子任务已落地（Keystore 代管：per-boot loopback token——`CoreService` 每 boot 随机经 Intent extra 给 UI、经环境给 Core，`serve --bootstrap-token`/env 接入，网关 `initialize` 处 fail-closed 校验 + 审计零记录 + `Redact` 兜底；电池白名单：manifest 豁免请求权限 + doctor `android-permission-battery-optimizations`/`android-battery` 预检与操作指引）；真机 exec/SELinux spike、Keystore 插件侧与豁免授予仍需设备验证（CoreService.kt 已过 kotlinc 2.4.0 独立类型检查：android.jar + stdlib 下零错误；Gradle 全量构建因本机到 Maven 的 TLS 被中间设备掐断而阻塞，待正常网络或设备侧验证）。

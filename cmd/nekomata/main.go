@@ -21,6 +21,7 @@ import (
 	"nekomata/api"
 	"nekomata/internal/ctxeng"
 	"nekomata/internal/domain"
+	"nekomata/internal/exec"
 	"nekomata/internal/gateway"
 	"nekomata/internal/noise"
 	"nekomata/internal/obs"
@@ -126,6 +127,7 @@ func runServe(args []string) {
 	noiseMode := fs.String("noise", "", "wrap TCP/WS with Noise E2E (xx|ik)")
 	noiseKey := fs.String("noise-key", "", "32-byte static key file (raw|base64|hex); generated per boot if absent (IK needs a stable file)")
 	bootstrapToken := fs.String("bootstrap-token", "", "per-boot loopback UI token (M5 Keystore custody); env NEKOMATA_BOOTSTRAP_TOKEN fallback; empty disables")
+	execRun := fs.Bool("executor-run", false, "opt into serving executor/run for NMP peers (Plan 14 P3, exec-proxy/admin only)")
 	project := fs.String("project", ".", "project directory")
 	_ = fs.Parse(args)
 
@@ -158,6 +160,12 @@ func runServe(args []string) {
 	gw.SetBootstrapToken(bootTok)
 	if bootTok != "" {
 		fmt.Fprintln(os.Stderr, "nekomata serve: bootstrap token set (per-boot, memory only)")
+	}
+	// P3 remote execution surface (Plan 14 §5 option A-minimal): closed
+	// unless explicitly opted in; exec-proxy/admin scope still applies.
+	if *execRun {
+		gw.LocalRun = (&exec.LocalExecutor{}).Run
+		fmt.Fprintln(os.Stderr, "nekomata serve: executor/run enabled")
 	}
 	b.Rt.Approver = &gatewayBroker{gw: gw, timeout: 5 * time.Minute}
 	b.Elicitor.Set(&gatewayElicitor{gw: gw})
