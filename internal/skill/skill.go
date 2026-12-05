@@ -4,18 +4,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
 
-// Skill is one discovered SKILL.md (Plan 10).
+// Skill is one discovered SKILL.md (Plan 10 + pi/OpenCode Agent Skills spec).
 type Skill struct {
-	Name        string
-	Scope       string // builtin|global|project|extra
-	Path        string // absolute dir
-	Description string
-	Broken      bool
-	Warnings    []string
+	Name                   string
+	Scope                  string // builtin|global|project|extra
+	Path                   string // absolute dir
+	Description            string
+	DisableModelInvocation bool
+	AllowedTools           []string
+	License                string
+	Compatibility          string
+	Broken                 bool
+	Warnings               []string
 }
 
 // Discover scans roots in priority order (later = higher priority override).
@@ -75,8 +80,25 @@ func parse(dir, scope string) Skill {
 	} else {
 		sk.Warnings = append(sk.Warnings, "missing description")
 	}
+	if b, ok := fm["disable-model-invocation"].(bool); ok {
+		sk.DisableModelInvocation = b
+	}
+	if l, ok := fm["license"].(string); ok {
+		sk.License = l
+	}
+	if c, ok := fm["compatibility"].(string); ok {
+		sk.Compatibility = c
+	}
+	if at, ok := fm["allowed-tools"].([]string); ok {
+		sk.AllowedTools = at
+	} else if atStr, ok := fm["allowed-tools"].(string); ok && atStr != "" {
+		sk.AllowedTools = splitList(atStr)
+	}
 	for k := range fm {
-		if k != "name" && k != "description" && k != "dependencies" {
+		switch k {
+		case "name", "description", "dependencies", "license", "compatibility",
+			"metadata", "allowed-tools", "disable-model-invocation", "user-invocable":
+		default:
 			sk.Warnings = append(sk.Warnings, "unknown field: "+k)
 		}
 	}
@@ -86,8 +108,20 @@ func parse(dir, scope string) Skill {
 	return sk
 }
 
-// frontmatter parses the minimal ---yaml--- header (name/description/dependencies only).
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		p = strings.Trim(strings.TrimSpace(p), "\"'")
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// frontmatter parses the ---yaml--- header (Agent Skills / pi / OpenCode spec).
 func frontmatter(raw string) (map[string]any, string, bool) {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	if !strings.HasPrefix(raw, "---") {
 		return nil, "", false
 	}
@@ -97,10 +131,26 @@ func frontmatter(raw string) (map[string]any, string, bool) {
 	}
 	head := raw[3 : 3+end]
 	body := raw[3+end+4:]
+	body = strings.TrimPrefix(body, "\n")
 	fm := map[string]any{}
-	for _, line := range strings.Split(head, "\n") {
-		line = strings.TrimSpace(line)
+	var curListKey string
+	for _, rawLine := range strings.Split(head, "\n") {
+		if curListKey != "" && strings.HasPrefix(strings.TrimLeft(rawLine, " \t"), "- ") {
+			item := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawLine), "- "))
+			item = strings.Trim(item, "\"'")
+			prev, _ := fm[curListKey].([]string)
+			if item != "" {
+				fm[curListKey] = append(prev, item)
+			}
+			continue
+		}
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		curListKey = ""
+		// Skip indented metadata subkeys gracefully.
+		if strings.HasPrefix(rawLine, "  ") || strings.HasPrefix(rawLine, "\t") {
 			continue
 		}
 		kv := strings.SplitN(line, ":", 2)
@@ -109,12 +159,27 @@ func frontmatter(raw string) (map[string]any, string, bool) {
 		}
 		k := strings.TrimSpace(kv[0])
 		v := strings.TrimSpace(kv[1])
+		if v == "" {
+			curListKey = k
+			continue
+		}
 		v = strings.Trim(v, "\"'")
+		if v == "true" {
+			fm[k] = true
+			continue
+		}
+		if v == "false" {
+			fm[k] = false
+			continue
+		}
 		if strings.HasPrefix(v, "[") {
 			v = strings.Trim(v, "[]")
 			var arr []string
 			for _, p := range strings.Split(v, ",") {
-				arr = append(arr, strings.Trim(strings.TrimSpace(p), "\"'"))
+				t := strings.Trim(strings.TrimSpace(p), "\"'")
+				if t != "" {
+					arr = append(arr, t)
+				}
 			}
 			fm[k] = arr
 			continue
@@ -174,4 +239,110 @@ func IsSkillPath(path string, roots []Root) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var skillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// ValidName reports whether name conforms to the Agent Skills naming rule.
+func ValidName(name string) bool {
+	return skillNameRe.MatchString(name) && !strings.Contains(name, "--")
+}
+
+// SaveOptions holds fields written to <root>/<name>/SKILL.md.
+type SaveOptions struct {
+	Description            string
+	Body                   string
+	DisableModelInvocation bool
+	AllowedTools           []string
+	License                string
+	Compatibility          string
+	Scope                  string
+}
+
+// SaveSkill writes <rootDir>/<name>/SKILL.md with valid YAML frontmatter and
+// returns the parsed Skill.
+func SaveSkill(rootDir, name string, opts SaveOptions) (Skill, error) {
+	if !ValidName(name) {
+		return Skill{}, fmt.Errorf("skill name must match [a-z0-9-] (1-64 chars, no leading/double hyphen)")
+	}
+	desc := strings.TrimSpace(strings.ReplaceAll(opts.Description, "\n", " "))
+	if desc == "" {
+		return Skill{}, fmt.Errorf("skill description is required")
+	}
+	dir := filepath.Join(rootDir, name)
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return Skill{}, err
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return Skill{}, err
+	}
+	rel, err := filepath.Rel(absRoot, absDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return Skill{}, fmt.Errorf("invalid skill path")
+	}
+	if err := os.MkdirAll(absDir, 0755); err != nil {
+		return Skill{}, err
+	}
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.WriteString("name: " + name + "\n")
+	b.WriteString("description: " + fmt.Sprintf("%q", desc) + "\n")
+	if opts.DisableModelInvocation {
+		b.WriteString("disable-model-invocation: true\n")
+	}
+	if len(opts.AllowedTools) > 0 {
+		b.WriteString("allowed-tools: " + strings.Join(opts.AllowedTools, ", ") + "\n")
+	}
+	if l := strings.TrimSpace(opts.License); l != "" {
+		b.WriteString("license: " + fmt.Sprintf("%q", l) + "\n")
+	}
+	if c := strings.TrimSpace(opts.Compatibility); c != "" {
+		b.WriteString("compatibility: " + fmt.Sprintf("%q", c) + "\n")
+	}
+	b.WriteString("---\n\n")
+	body := strings.TrimLeft(opts.Body, "\r\n")
+	if body != "" {
+		b.WriteString(body)
+		if !strings.HasSuffix(body, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	target := filepath.Join(absDir, "SKILL.md")
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0644); err != nil {
+		return Skill{}, err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return Skill{}, err
+	}
+	scope := opts.Scope
+	if scope == "" {
+		scope = "global"
+	}
+	return parse(absDir, scope), nil
+}
+
+// DeleteSkill removes <rootDir>/<name> safely inside rootDir.
+func DeleteSkill(rootDir, name string) error {
+	if !ValidName(name) {
+		return fmt.Errorf("invalid skill name: %s", name)
+	}
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+	absDir, err := filepath.Abs(filepath.Join(rootDir, name))
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(absRoot, absDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("invalid skill path")
+	}
+	if _, err := os.Stat(absDir); os.IsNotExist(err) {
+		return fmt.Errorf("skill not found: %s", name)
+	}
+	return os.RemoveAll(absDir)
 }

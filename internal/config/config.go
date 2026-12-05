@@ -19,10 +19,11 @@ import (
 // Config is the merged configuration view (Plan 04 §3). TOML keys are
 // snake_case; NMP config/read returns the same shape as JSON.
 type Config struct {
-	Version     int                    `json:"version" toml:"version"`
-	Providers   map[string]ProviderCfg `json:"providers" toml:"providers"`
-	Profiles    map[string]ProfileRef  `json:"profiles" toml:"profiles"`
-	MCP         MCPGlobal              `json:"mcp" toml:"mcp"`
+	Version      int                    `json:"version" toml:"version"`
+	Providers    map[string]ProviderCfg `json:"providers" toml:"providers"`
+	Profiles     map[string]ProfileRef  `json:"profiles" toml:"profiles"`
+	RecentModels []ProfileRef           `json:"recent_models,omitempty" toml:"recent_models"`
+	MCP          MCPGlobal              `json:"mcp" toml:"mcp"`
 	Skills      SkillCfg               `json:"skills" toml:"skills"`
 	Hooks       []HookCfg              `json:"hooks" toml:"hooks"`
 	Memory      MemoryCfg              `json:"memory" toml:"memory"`
@@ -34,8 +35,13 @@ type Config struct {
 }
 
 type ProviderCfg struct {
+	DisplayName     string                   `json:"display_name" toml:"display_name"`
+	Remark          string                   `json:"remark" toml:"remark"`
+	Homepage        string                   `json:"homepage" toml:"homepage"`
 	APIType        string                   `json:"api_type" toml:"api_type"`
 	BaseURL        string                   `json:"base_url" toml:"base_url"`
+	FullURL        bool                     `json:"full_url" toml:"full_url"`
+	UserAgent      string                   `json:"user_agent" toml:"user_agent"`
 	Auth           AuthCfg                  `json:"auth" toml:"auth"`
 	Headers        map[string]string        `json:"headers" toml:"headers"`
 	Query          map[string]string        `json:"query" toml:"query"`
@@ -95,6 +101,8 @@ type NetCfg struct {
 }
 
 type ModelOverride struct {
+	DisplayName          string `json:"display_name" toml:"display_name"`
+	ReasoningLevel       string `json:"reasoning_level" toml:"reasoning_level"`
 	Context           int   `json:"context" toml:"context"`
 	MaxOutput         int   `json:"max_output" toml:"max_output"`
 	Vision            *bool `json:"vision,omitempty" toml:"vision"`
@@ -150,6 +158,7 @@ type SkillCfg struct {
 	ExtraRoots        []string `json:"extra_roots" toml:"extra_roots"`
 	HotReload         bool     `json:"hot_reload" toml:"hot_reload"`
 	MaxCatalogEntries int      `json:"max_catalog_entries" toml:"max_catalog_entries"`
+	Disabled          []string `json:"disabled" toml:"disabled"`
 }
 
 type HookCfg struct {
@@ -355,6 +364,9 @@ func Merge(base, overlay Config) Config {
 			out.Profiles = map[string]ProfileRef{}
 		}
 		out.Profiles[k] = v
+	}
+	if len(overlay.RecentModels) > 0 {
+		out.RecentModels = append([]ProfileRef(nil), overlay.RecentModels...)
 	}
 	for k, v := range overlay.MCP.Servers {
 		if out.MCP.Servers == nil {
@@ -760,12 +772,19 @@ func IsSecretRef(v string) bool  { return strings.HasPrefix(v, "secret://") }
 func SecretName(v string) string { return strings.TrimPrefix(v, "secret://") }
 
 // TrustFingerprint hashes project-scoped config files (Plan 04 §5).
+// Only trust-relevant paths are hashed: volatile workspace state under
+// .nekomata (snapshots, workspaces.json, tmp) is excluded so that taking
+// snapshots or adding workspaces does not invalidate trust and force the
+// workspace back into read-only + re-approval on every start.
 func TrustFingerprint(projectRoot string) (string, error) {
 	var rels []string
 	add := func(pattern string) {
 		matches, _ := filepath.Glob(filepath.Join(projectRoot, pattern))
 		for _, m := range matches {
 			if rel, err := filepath.Rel(projectRoot, m); err == nil {
+				if isTrustVolatile(rel) {
+					continue
+				}
 				rels = append(rels, rel)
 			}
 		}
@@ -773,13 +792,29 @@ func TrustFingerprint(projectRoot string) (string, error) {
 	add("config.toml")
 	add("mcp.json")
 	add("AGENTS.md")
-	for _, dir := range []string{".nekomata", "hooks", "skills"} {
+	add("CLAUDE.md")
+	for _, dir := range []string{".nekomata", "hooks", "skills", ".agents"} {
 		root := filepath.Join(projectRoot, dir)
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				// Prune volatile state dirs entirely: snapshot object stores
+				// can hold thousands of files and must never be walked on
+				// the workspace/list hot path (sidebar freeze).
+				if rel, rerr := filepath.Rel(projectRoot, p); rerr == nil {
+					if slash := filepath.ToSlash(rel); slash == ".nekomata/snapshots" ||
+						slash == ".nekomata/tmp" {
+						return filepath.SkipDir
+					}
+				}
 				return nil
 			}
 			if rel, err := filepath.Rel(projectRoot, p); err == nil {
+				if isTrustVolatile(rel) {
+					return nil
+				}
 				rels = append(rels, rel)
 			}
 			return nil
@@ -800,6 +835,34 @@ func TrustFingerprint(projectRoot string) (string, error) {
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// isTrustVolatile reports workspace state that must not invalidate trust.
+// Snapshots, workspaces.json and tmp files change during normal turns;
+// hashing them would flip the fingerprint after every turn and force the
+// workspace back into read-only + re-approval on every start.
+func isTrustVolatile(rel string) bool {
+	slash := filepath.ToSlash(rel)
+	if slash == ".nekomata/workspaces.json" {
+		return true
+	}
+	if slash == ".nekomata/snapshots" || strings.HasPrefix(slash, ".nekomata/snapshots/") {
+		return true
+	}
+	if slash == ".nekomata/tmp" || strings.HasPrefix(slash, ".nekomata/tmp/") {
+		return true
+	}
+	if strings.HasSuffix(slash, ".tmp") || strings.HasSuffix(slash, ".log") {
+		return true
+	}
+	base := slash
+	if i := strings.LastIndexByte(slash, '/'); i >= 0 {
+		base = slash[i+1:]
+	}
+	if strings.HasPrefix(base, ".nk-snap-") || strings.HasPrefix(base, ".fs-write-") {
+		return true
+	}
+	return false
 }
 
 // Service exposes a merged config view with hot reload (Plan 04 §6/§7).

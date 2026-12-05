@@ -8,8 +8,8 @@ import (
 
 func TestMergeDenyWins(t *testing.T) {
 	e := NewEngine()
-	e.Register(Hook{Name: "a", Event: "pre_tool_use", Type: "builtin", Builtin: "b1", Scope: "global"})
-	e.Register(Hook{Name: "b", Event: "pre_tool_use", Type: "builtin", Builtin: "b2", Scope: "project"})
+	e.Register(Hook{Name: "a", Event: "pre_tool_use", Type: "builtin", Builtin: "b1", Scope: "global", Enabled: true})
+	e.Register(Hook{Name: "b", Event: "pre_tool_use", Type: "builtin", Builtin: "b2", Scope: "project", Enabled: true})
 	RegisterBuiltin("b1", func(ctx context.Context, ev string, p map[string]any) (Decision, error) {
 		return Decision{Decision: "allow"}, nil
 	})
@@ -30,8 +30,8 @@ func TestUpdatedInputStacks(t *testing.T) {
 	RegisterBuiltin("u2", func(ctx context.Context, ev string, p map[string]any) (Decision, error) {
 		return Decision{Decision: "allow", UpdatedInput: map[string]any{"y": 2}}, nil
 	})
-	e.Register(Hook{Name: "u1h", Event: "pre_tool_use", Type: "builtin", Builtin: "u1", Scope: "global"})
-	e.Register(Hook{Name: "u2h", Event: "pre_tool_use", Type: "builtin", Builtin: "u2", Scope: "project"})
+	e.Register(Hook{Name: "u1h", Event: "pre_tool_use", Type: "builtin", Builtin: "u1", Scope: "global", Enabled: true})
+	e.Register(Hook{Name: "u2h", Event: "pre_tool_use", Type: "builtin", Builtin: "u2", Scope: "project", Enabled: true})
 	_, input, _ := e.Run(context.Background(), "pre_tool_use", map[string]any{"tool": "t"})
 	if input["x"] != 1 || input["y"] != 2 {
 		t.Fatalf("stacked input wrong: %v", input)
@@ -59,4 +59,20 @@ func TestExitCode2Blocks(t *testing.T) {
 		return Decision{}, context.DeadlineExceeded
 	})
 	_ = e
+}
+
+func TestDisabledHookSkipped(t *testing.T) {
+	e := NewEngine()
+	RegisterBuiltin("allow-all", func(ctx context.Context, ev string, p map[string]any) (Decision, error) {
+		return Decision{Decision: "allow"}, nil
+	})
+	e.Register(Hook{Name: "off", Event: "pre_tool_use", Type: "builtin", Builtin: "allow-all", Scope: "global", Enabled: false})
+	e.Register(Hook{Name: "on", Event: "pre_tool_use", Type: "builtin", Builtin: "allow-all", Scope: "global", Enabled: true})
+	_, _, merged := e.Run(context.Background(), "pre_tool_use", map[string]any{"tool": "shell"})
+	if merged.Decision != "allow" {
+		t.Fatalf("enabled hook should run, got %q", merged.Decision)
+	}
+	if got := e.matching("pre_tool_use", map[string]any{"tool": "shell"}); len(got) != 1 || got[0].Name != "on" {
+		t.Fatalf("disabled hook not skipped: %+v", got)
+	}
 }

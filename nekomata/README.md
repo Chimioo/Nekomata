@@ -1,17 +1,31 @@
-# nekomata
+# Nekomata Flutter UI
 
-A new Flutter project.
+This is the Flutter face of Nekomata. Release builds are self-contained: the
+app starts the Core that ships with it and connects over loopback NMP, so no
+host/port form is shown unless the bundled Core is unavailable.
 
-## Getting Started
+Build a complete package from the repository root:
 
-This project is a starting point for a Flutter application.
+```bash
+./scripts/build-app.sh          # current desktop platform, output under dist/
+./scripts/build-app.sh android  # release APK with jniLibs/libnekomata.so
+```
 
-A few resources to get you started if this is your first Flutter project:
+For UI development, stage the host Core first (the script also leaves the
+binary in `assets/core/<os>/` for `flutter run`), or point the app at an
+external Core:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+./scripts/build-app.sh
+cd nekomata && flutter run
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+# or
+NEKOMATA_CORE_BIN=/path/to/nekomata flutter run
+```
+
+`scripts/build.sh` in the repository root builds headless Core binaries with no
+UI. Data defaults to `~/.nekomata`; `NEKOMATA_SUPPORT_DIR` selects a portable
+profile.
+
+iOS/web cannot spawn a bundled executable and therefore use the remote Core
+connection screen.

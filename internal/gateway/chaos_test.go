@@ -24,11 +24,11 @@ import (
 // direction is reliable; server→client frames are dropped/duplicated per the
 // seeded rates. RecvFrame observes ctx so ServeConn always terminates.
 type lossyConn struct {
-	ctx        context.Context
-	in         chan []byte
-	out        chan []byte
-	rng        *rand.Rand
-	drop, dup  float64
+	ctx       context.Context
+	in        chan []byte
+	out       chan []byte
+	rng       *rand.Rand
+	drop, dup float64
 }
 
 func newLossyConn(ctx context.Context, seed int64, drop, dup float64) *lossyConn {
@@ -193,7 +193,7 @@ func canonItems(items []map[string]any) []string {
 // direct store read.
 func TestChaosAttachNoLossNoDup(t *testing.T) {
 	for _, cfg := range []struct {
-		seed       int64
+		seed      int64
 		drop, dup float64
 	}{
 		{1, 0.20, 0.15},

@@ -7,7 +7,8 @@ import 'package:nekomata/nmp_client.dart';
 
 class FakeNmpClient implements NmpClientBase {
   final List<Map<String, dynamic>> requests = [];
-  final Map<String, Map<String, dynamic> Function(Map<String, dynamic>)> handlers = {};
+  final Map<String, Map<String, dynamic> Function(Map<String, dynamic>)>
+  handlers = {};
   final StreamController<Map<String, dynamic>> _events =
       StreamController<Map<String, dynamic>>.broadcast();
 
@@ -15,8 +16,10 @@ class FakeNmpClient implements NmpClientBase {
   Stream<Map<String, dynamic>> get events => _events.stream;
 
   @override
-  Future<Map<String, dynamic>> request(String method,
-      [Map<String, dynamic> params = const {}]) async {
+  Future<Map<String, dynamic>> request(
+    String method, [
+    Map<String, dynamic> params = const {},
+  ]) async {
     requests.add({'method': method, 'params': params});
     final h = handlers[method];
     if (h != null) return h(params);
@@ -58,19 +61,24 @@ void main() {
   group('ElicitDialog', () {
     testWidgets('option tap submits option', (tester) async {
       String? got;
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(
-          builder: (ctx) => TextButton(
-            onPressed: () async {
-              got = await showDialog<String>(
-                context: ctx,
-                builder: (_) => const ElicitDialog(prompt: 'Pick one', options: ['a', 'b']),
-              );
-            },
-            child: const Text('open'),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () async {
+                got = await showDialog<String>(
+                  context: ctx,
+                  builder: (_) => const ElicitDialog(
+                    prompt: 'Pick one',
+                    options: ['a', 'b'],
+                  ),
+                );
+              },
+              child: const Text('open'),
+            ),
           ),
         ),
-      ));
+      );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
       expect(find.text('Pick one'), findsOneWidget);
@@ -81,19 +89,22 @@ void main() {
 
     testWidgets('free text submits typed answer', (tester) async {
       String? got;
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(
-          builder: (ctx) => TextButton(
-            onPressed: () async {
-              got = await showDialog<String>(
-                context: ctx,
-                builder: (_) => const ElicitDialog(prompt: 'Name?', options: []),
-              );
-            },
-            child: const Text('open'),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () async {
+                got = await showDialog<String>(
+                  context: ctx,
+                  builder: (_) =>
+                      const ElicitDialog(prompt: 'Name?', options: []),
+                );
+              },
+              child: const Text('open'),
+            ),
           ),
         ),
-      ));
+      );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'zeke');
@@ -105,20 +116,23 @@ void main() {
     testWidgets('cancel pops null', (tester) async {
       var closed = false;
       String? got = 'sentinel';
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(
-          builder: (ctx) => TextButton(
-            onPressed: () async {
-              got = await showDialog<String>(
-                context: ctx,
-                builder: (_) => const ElicitDialog(prompt: 'Name?', options: []),
-              );
-              closed = true;
-            },
-            child: const Text('open'),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () async {
+                got = await showDialog<String>(
+                  context: ctx,
+                  builder: (_) =>
+                      const ElicitDialog(prompt: 'Name?', options: []),
+                );
+                closed = true;
+              },
+              child: const Text('open'),
+            ),
           ),
         ),
-      ));
+      );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cancel'));
@@ -130,17 +144,19 @@ void main() {
 
   group('OAuthDialog', () {
     testWidgets('shows url and code; check closes on complete', (tester) async {
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: OAuthDialog(
-            server: 'docs',
-            authUrl: 'https://auth.ex/go',
-            code: 'ABCD-12',
-            onCheck: () async => true,
-            onOpen: () async => true,
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: OAuthDialog(
+              server: 'docs',
+              authUrl: 'https://auth.ex/go',
+              code: 'ABCD-12',
+              onCheck: () async => true,
+              onOpen: () async => true,
+            ),
           ),
         ),
-      ));
+      );
       expect(find.textContaining('https://auth.ex/go'), findsOneWidget);
       expect(find.text('ABCD-12'), findsOneWidget);
       await tester.tap(find.text('Check'));
@@ -149,39 +165,45 @@ void main() {
     });
 
     testWidgets('pending check stays open with status', (tester) async {
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: OAuthDialog(
-            server: 'docs',
-            authUrl: 'https://auth.ex/go',
-            code: 'ABCD-12',
-            onCheck: () async => false,
-            onOpen: () async => true,
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: OAuthDialog(
+              server: 'docs',
+              authUrl: 'https://auth.ex/go',
+              code: 'ABCD-12',
+              onCheck: () async => false,
+              onOpen: () async => true,
+            ),
           ),
         ),
-      ));
+      );
       await tester.tap(find.text('Check'));
       await tester.pumpAndSettle();
       expect(find.text('ABCD-12'), findsOneWidget);
       expect(find.textContaining('Still waiting'), findsOneWidget);
     });
 
-    testWidgets('open browser calls opener; failure shows hint', (tester) async {
+    testWidgets('open browser calls opener; failure shows hint', (
+      tester,
+    ) async {
       var opened = 0;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: OAuthDialog(
-            server: 'docs',
-            authUrl: 'https://auth.ex/go',
-            code: 'ABCD-12',
-            onCheck: () async => false,
-            onOpen: () async {
-              opened++;
-              return false;
-            },
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: OAuthDialog(
+              server: 'docs',
+              authUrl: 'https://auth.ex/go',
+              code: 'ABCD-12',
+              onCheck: () async => false,
+              onOpen: () async {
+                opened++;
+                return false;
+              },
+            ),
           ),
         ),
-      ));
+      );
       await tester.tap(find.text('Open browser'));
       await tester.pumpAndSettle();
       expect(opened, 1);
@@ -192,9 +214,11 @@ void main() {
   group('ChatPage flows', () {
     testWidgets('/help shows command list', (tester) async {
       final fake = FakeNmpClient();
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '/help');
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -203,24 +227,62 @@ void main() {
       expect(fake.requests.where((r) => r['method'] == 'turn/start'), isEmpty);
     });
 
+    testWidgets('trust approval from attach renders and allow responds', (
+      tester,
+    ) async {
+      final fake = FakeNmpClient();
+      fake.handlers['thread/attach'] = (_) {
+        fake.emit({
+          '__method': 'approval/request',
+          'thread_id': 'th-1',
+          'approval_id': 'ap-trust',
+          'kind': 'trust',
+          'tool': 'trust',
+          'summary': '信任并允许读写工作区 default',
+        });
+        return <String, dynamic>{};
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('信任此工作区'), findsOneWidget);
+      await tester.tap(find.text('Allow'));
+      await tester.pumpAndSettle();
+      final responds = fake.requests
+          .where((r) => r['method'] == 'approval/respond')
+          .toList();
+      expect(responds, hasLength(1));
+      expect((responds.single['params'] as Map)['approval_id'], 'ap-trust');
+      expect((responds.single['params'] as Map)['decision'], 'allow');
+    });
+
     testWidgets('elicit event answers via elicit/respond', (tester) async {
       final fake = FakeNmpClient();
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       fake.emit({
         '__method': 'elicit/request',
         'thread_id': 'th-1',
         'elicit_id': 'el-1',
         'prompt': 'Pick one',
-        'schema': {'options': ['x', 'y']},
+        'schema': {
+          'options': ['x', 'y'],
+        },
       });
       await tester.pumpAndSettle();
       expect(find.text('Pick one'), findsOneWidget);
       await tester.tap(find.text('y'));
       await tester.pumpAndSettle();
-      final responds = fake.requests.where((r) => r['method'] == 'elicit/respond').toList();
+      final responds = fake.requests
+          .where((r) => r['method'] == 'elicit/respond')
+          .toList();
       expect(responds, hasLength(1));
       final params = responds.single['params'] as Map;
       expect(params['elicit_id'], 'el-1');
@@ -236,16 +298,18 @@ void main() {
         if (polls < 2) return {'status': 'pending'};
         return {'status': 'complete'};
       };
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(
-          client: fake,
-          thread: {'id': 'th-1', 'title': 't'},
-          openUrl: (uri) async {
-            opened.add(uri.toString());
-            return true;
-          },
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(
+            client: fake,
+            thread: {'id': 'th-1', 'title': 't'},
+            openUrl: (uri) async {
+              opened.add(uri.toString());
+              return true;
+            },
+          ),
         ),
-      ));
+      );
       await tester.pumpAndSettle();
       fake.emit({
         '__method': 'mcp/oauth',
@@ -280,9 +344,11 @@ void main() {
           },
         };
       };
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '/compact ship it');
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -297,16 +363,19 @@ void main() {
 
     testWidgets('mcp/app valid event renders app card', (tester) async {
       final fake = FakeNmpClient();
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       fake.emit({
         '__method': 'mcp/app',
         'server': 'docs',
         'uri': 'ui://guide',
         'mime': 'text/html',
-        'sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        'sha256':
+            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         'size': 1234,
         'csp': "default-src 'none'",
       });
@@ -316,16 +385,19 @@ void main() {
 
     testWidgets('mcp/app invalid event renders warning', (tester) async {
       final fake = FakeNmpClient();
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       fake.emit({
         '__method': 'mcp/app',
         'server': 'docs',
         'uri': 'https://evil.ex/x',
         'mime': 'text/html',
-        'sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        'sha256':
+            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         'size': 10,
         'csp': "default-src 'none'",
       });
@@ -336,23 +408,27 @@ void main() {
     testWidgets('@-mention resolves and injects context', (tester) async {
       final fake = FakeNmpClient();
       fake.handlers['mcp/resource_list'] = (_) => {
-            'resources': [
-              {'server': 'docs', 'uri': 'ui://guide', 'name': 'guide'},
-            ],
-          };
+        'resources': [
+          {'server': 'docs', 'uri': 'ui://guide', 'name': 'guide'},
+        ],
+      };
       fake.handlers['mcp/resource_read'] = (p) {
         expect(p['server'], 'docs');
         expect(p['uri'], 'ui://guide');
         return {'text': 'GUIDE BODY'};
       };
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'summarize @ui://guide');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
-      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      final starts = fake.requests
+          .where((r) => r['method'] == 'turn/start')
+          .toList();
       expect(starts, hasLength(1));
       final msg = (starts.single['params'] as Map)['message'] as String;
       expect(msg, contains('summarize @ui://guide'));
@@ -363,15 +439,19 @@ void main() {
     testWidgets('unresolved mention warns and sends original', (tester) async {
       final fake = FakeNmpClient();
       fake.handlers['mcp/resource_list'] = (_) => {'resources': []};
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'a @nope b');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not resolve'), findsOneWidget);
-      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      final starts = fake.requests
+          .where((r) => r['method'] == 'turn/start')
+          .toList();
       expect(starts, hasLength(1));
       expect((starts.single['params'] as Map)['message'], 'a @nope b');
     });
@@ -379,23 +459,27 @@ void main() {
     testWidgets('@server/name resolves by resource name', (tester) async {
       final fake = FakeNmpClient();
       fake.handlers['mcp/resource_list'] = (_) => {
-            'resources': [
-              {'server': 'docs', 'uri': 'ui://guide', 'name': 'guide'},
-            ],
-          };
+        'resources': [
+          {'server': 'docs', 'uri': 'ui://guide', 'name': 'guide'},
+        ],
+      };
       fake.handlers['mcp/resource_read'] = (p) {
         expect(p['server'], 'docs');
         expect(p['uri'], 'ui://guide');
         return {'text': 'GUIDE BODY'};
       };
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'read @docs/guide plz');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
-      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      final starts = fake.requests
+          .where((r) => r['method'] == 'turn/start')
+          .toList();
       expect(starts, hasLength(1));
       final msg = (starts.single['params'] as Map)['message'] as String;
       expect(msg, contains('GUIDE BODY'));
@@ -405,27 +489,34 @@ void main() {
     testWidgets('@server/ injects a directory listing', (tester) async {
       final fake = FakeNmpClient();
       fake.handlers['mcp/resource_list'] = (_) => {
-            'resources': [
-              {'server': 'docs', 'uri': 'ui://b', 'name': 'b'},
-              {'server': 'docs', 'uri': 'ui://a', 'name': 'a'},
-              {'server': 'other', 'uri': 'ui://z', 'name': 'z'},
-            ],
-          };
-      await tester.pumpWidget(MaterialApp(
-        home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
-      ));
+        'resources': [
+          {'server': 'docs', 'uri': 'ui://b', 'name': 'b'},
+          {'server': 'docs', 'uri': 'ui://a', 'name': 'a'},
+          {'server': 'other', 'uri': 'ui://z', 'name': 'z'},
+        ],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatPage(client: fake, thread: {'id': 'th-1', 'title': 't'}),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'what is in @docs/?');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
-      final starts = fake.requests.where((r) => r['method'] == 'turn/start').toList();
+      final starts = fake.requests
+          .where((r) => r['method'] == 'turn/start')
+          .toList();
       expect(starts, hasLength(1));
       final msg = (starts.single['params'] as Map)['message'] as String;
       expect(msg, contains('Resources on docs:'));
       expect(msg, contains('ui://a'));
       expect(msg, contains('ui://b'));
       expect(msg.contains('ui://z'), isFalse);
-      expect(fake.requests.where((r) => r['method'] == 'mcp/resource_read'), isEmpty);
+      expect(
+        fake.requests.where((r) => r['method'] == 'mcp/resource_read'),
+        isEmpty,
+      );
     });
   });
 }

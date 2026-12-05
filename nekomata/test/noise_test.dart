@@ -90,9 +90,11 @@ void main() {
 
     test('X25519 pub derivation + DH match Go ecdh', () async {
       final a = await NoiseKeypair.fromSecret(
-          Uint8List.fromList(List<int>.filled(32, 0x11)));
+        Uint8List.fromList(List<int>.filled(32, 0x11)),
+      );
       final b = await NoiseKeypair.fromSecret(
-          Uint8List.fromList(List<int>.filled(32, 0x22)));
+        Uint8List.fromList(List<int>.filled(32, 0x22)),
+      );
       expect(
         a.pub.map((x) => x.toRadixString(16).padLeft(2, '0')).join(),
         '7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13',
@@ -105,10 +107,8 @@ void main() {
       final s2 = await noiseDh(b, a.pub);
       const want =
           '9e004098efc091d4ec2663b4e9f5cfd4d7064571690b4bea97ab146ab9f35056';
-      expect(
-          s1.map((x) => x.toRadixString(16).padLeft(2, '0')).join(), want);
-      expect(
-          s2.map((x) => x.toRadixString(16).padLeft(2, '0')).join(), want);
+      expect(s1.map((x) => x.toRadixString(16).padLeft(2, '0')).join(), want);
+      expect(s2.map((x) => x.toRadixString(16).padLeft(2, '0')).join(), want);
     });
 
     test('fromSecret rejects bad length, checkPublicKey rejects', () async {
@@ -116,7 +116,10 @@ void main() {
         NoiseKeypair.fromSecret(Uint8List.fromList([1, 2, 3])),
         throwsA(isA<NoiseException>()),
       );
-      expect(() => NoiseKeypair.checkPublicKey([1, 2]), throwsA(isA<NoiseException>()));
+      expect(
+        () => NoiseKeypair.checkPublicKey([1, 2]),
+        throwsA(isA<NoiseException>()),
+      );
       expect(_hex('00').length, 1);
     });
   });
@@ -160,10 +163,7 @@ void main() {
         return false;
       }
 
-      expect(
-        contains(base64.decode(f1), utf8.encode('system/ping')),
-        isFalse,
-      );
+      expect(contains(base64.decode(f1), utf8.encode('system/ping')), isFalse);
       expect(utf8.decode(core.unwrap(f1)), '{"method":"system/ping"}');
       final f2 = core.wrap(utf8.encode('{"result":"pong"}'));
       expect(utf8.decode(ui.unwrap(f2)), '{"result":"pong"}');
@@ -262,8 +262,10 @@ void main() {
 
     test('bad frame encoding fails closed', () async {
       final (ui, core) = await shakeXX();
-      expect(() => core.unwrap('!!! not base64 !!!'),
-          throwsA(isA<NoiseException>()));
+      expect(
+        () => core.unwrap('!!! not base64 !!!'),
+        throwsA(isA<NoiseException>()),
+      );
       expect(ui.wrap(const []).isNotEmpty, isTrue);
     });
 

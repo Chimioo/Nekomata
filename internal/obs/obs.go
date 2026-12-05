@@ -82,11 +82,12 @@ func Logger() *slog.Logger {
 
 // Audit appends one JSONL record (Plan 15 S1: audit is append-only JSONL).
 type Audit struct {
-	mu   sync.Mutex
-	path string
+	mu      sync.Mutex
+	path    string
+	MaxBytes int64 // rotate threshold; <=0 defaults to 8MB
 }
 
-func NewAudit(path string) *Audit { return &Audit{path: path} }
+func NewAudit(path string) *Audit { return &Audit{path: path, MaxBytes: 8 << 20} }
 
 func (a *Audit) Append(rec map[string]any) {
 	if a.path == "" {
@@ -96,6 +97,12 @@ func (a *Audit) Append(rec map[string]any) {
 	b, _ := json.Marshal(rec)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.MaxBytes <= 0 {
+		a.MaxBytes = 8 << 20
+	}
+	if st, err := os.Stat(a.path); err == nil && st.Size() >= a.MaxBytes {
+		_ = os.Rename(a.path, a.path+".1")
+	}
 	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return

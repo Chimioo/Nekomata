@@ -13,26 +13,32 @@ import (
 
 // Anthropic is the Messages API SSE adapter (Plan 08 §1).
 type Anthropic struct {
-	BaseURL   string
-	APIKey    string
-	Model     string
-	Version   string
-	Headers   map[string]string
-	Query     map[string]string
-	BodyMerge map[string]any
-	BodyOps   []BodyOp
-	Doer      HTTPDoer
-	Caps      ModelCaps
-	HasCaps   bool
-	MaxOutput int
+	BaseURL                string
+	FullURL                bool
+	APIKey                 string
+	Model                  string
+	Version                string
+	Headers                map[string]string
+	Query                  map[string]string
+	BodyMerge              map[string]any
+	BodyOps                []BodyOp
+	Doer                   HTTPDoer
+	Caps                   ModelCaps
+	HasCaps                bool
+	PerModel               map[string]ModelCaps
+	PerModelReasoningLevel map[string]string
+	MaxOutput              int
+	AllowPrivateNetwork    bool
 }
 
 func NewAnthropic(cfg Config) *Anthropic {
 	a := &Anthropic{
-		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: cfg.Model,
+		BaseURL: cfg.BaseURL, FullURL: cfg.FullURL, APIKey: cfg.APIKey, Model: cfg.Model,
 		Headers: cfg.Headers, Query: cfg.Query, BodyMerge: cfg.BodyMerge, BodyOps: cfg.BodyOps,
-		Caps: cfg.Caps, HasCaps: cfg.HasCaps, MaxOutput: cfg.MaxOutput,
-		Version: "2023-06-01",
+		Caps: cfg.Caps, HasCaps: cfg.HasCaps, PerModel: cfg.PerModel,
+		PerModelReasoningLevel: cfg.PerModelReasoningLevel, MaxOutput: cfg.MaxOutput,
+		AllowPrivateNetwork: cfg.AllowPrivateNetwork,
+		Version:             "2023-06-01",
 	}
 	if a.BaseURL == "" {
 		a.BaseURL = "https://api.anthropic.com"
@@ -42,19 +48,55 @@ func NewAnthropic(cfg Config) *Anthropic {
 
 func (a *Anthropic) Family() string { return "anthropic" }
 
-func (a *Anthropic) Capabilities(model string) ModelCaps {
-	if a.HasCaps {
-		return a.Caps
+func (a *Anthropic) endpoint() string {
+	if a.FullURL {
+		return a.BaseURL
 	}
-	return ModelCaps{Context: 200000, MaxOutput: 8192, Vision: true, ToolUse: true, Reasoning: true, Cache: true}
+	return strings.TrimSuffix(a.BaseURL, "/") + "/v1/messages"
+}
+
+func (a *Anthropic) Capabilities(model string) ModelCaps {
+	return Config{Caps: a.Caps, HasCaps: a.HasCaps, PerModel: a.PerModel}.CapsFor(
+		model, ModelCaps{Context: 200000, MaxOutput: 8192, Vision: true, ToolUse: true, Reasoning: true, Cache: true})
 }
 
 func (a *Anthropic) toRequest(req ModelRequest) map[string]any {
+	model := requestModel(req.Model, a.Model)
+	effort := NormalizeReasoningEffort(req.ReasoningEffort)
+	if effort == "" {
+		effort = DefaultReasoningFor(a.PerModelReasoningLevel, model)
+	}
 	maxOut := a.MaxOutput
+	if maxOut <= 0 {
+		maxOut = a.Capabilities(model).MaxOutput
+	}
 	if maxOut <= 0 {
 		maxOut = 4096
 	}
-	body := map[string]any{"model": a.Model, "max_tokens": maxOut, "stream": true}
+	var thinkingBudget int
+	switch effort {
+	case "low":
+		thinkingBudget = 2048
+	case "medium":
+		thinkingBudget = 8192
+	case "high":
+		thinkingBudget = 16384
+	case "max":
+		thinkingBudget = 32768
+	}
+	if thinkingBudget > 0 {
+		// Anthropic requires max_tokens > thinking.budget_tokens with room for answer tokens.
+		if minMax := thinkingBudget + 4096; maxOut < minMax {
+			maxOut = minMax
+		}
+	}
+	body := map[string]any{"model": model, "max_tokens": maxOut, "stream": true}
+	if thinkingBudget > 0 {
+		body["thinking"] = map[string]any{
+			"type":          "enabled",
+			"budget_tokens": thinkingBudget,
+		}
+	}
 	if req.System != "" {
 		body["system"] = req.System
 	}
@@ -76,6 +118,13 @@ func (a *Anthropic) toRequest(req ModelRequest) map[string]any {
 			}
 			appendMsg("user", tr)
 		case len(m.ToolCalls) > 0:
+			if m.Reasoning != "" && m.ReasoningSignature != "" {
+				appendMsg("assistant", map[string]any{
+					"type":      "thinking",
+					"thinking":  m.Reasoning,
+					"signature": m.ReasoningSignature,
+				})
+			}
 			if m.Text != "" {
 				appendMsg("assistant", map[string]any{"type": "text", "text": m.Text})
 			}
@@ -95,6 +144,13 @@ func (a *Anthropic) toRequest(req ModelRequest) map[string]any {
 			}
 			if role != "assistant" {
 				role = "user"
+			}
+			if role == "assistant" && m.Reasoning != "" && m.ReasoningSignature != "" {
+				appendMsg("assistant", map[string]any{
+					"type":      "thinking",
+					"thinking":  m.Reasoning,
+					"signature": m.ReasoningSignature,
+				})
 			}
 			if m.Text != "" {
 				appendMsg(role, map[string]any{"type": "text", "text": m.Text})
@@ -118,13 +174,21 @@ func (a *Anthropic) toRequest(req ModelRequest) map[string]any {
 }
 
 func (a *Anthropic) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEvent, error) {
+	if a.Doer == nil {
+		if err := guardEndpointWith(ctx, a.endpoint(), a.AllowPrivateNetwork); err != nil {
+			ch := make(chan StreamEvent, 1)
+			ch <- StreamEvent{Kind: "error", Err: &ProviderErr{Kind: "network", Message: err.Error()}}
+			close(ch)
+			return ch, nil
+		}
+	}
 	payload := a.toRequest(req)
 	if len(a.BodyMerge) > 0 {
 		payload = MergeBody(payload, a.BodyMerge)
 	}
 	payload = ApplyOps(payload, a.BodyOps)
 	raw, _ := json.Marshal(payload)
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", strings.TrimSuffix(a.BaseURL, "/")+"/v1/messages", bytes.NewReader(raw))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", a.endpoint(), bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -190,14 +254,18 @@ func (a *Anthropic) Stream(ctx context.Context, req ModelRequest) (<-chan Stream
 					} `json:"usage"`
 				} `json:"message"`
 				ContentBlock struct {
-					Type string `json:"type"`
-					ID   string `json:"id"`
-					Name string `json:"name"`
+					Type      string `json:"type"`
+					ID        string `json:"id"`
+					Name      string `json:"name"`
+					Thinking  string `json:"thinking"`
+					Signature string `json:"signature"`
+					Data      string `json:"data"`
 				} `json:"content_block"`
 				Delta struct {
 					Type        string `json:"type"`
 					Text        string `json:"text"`
 					Thinking    string `json:"thinking"`
+					Signature   string `json:"signature"`
 					PartialJSON string `json:"partial_json"`
 					StopReason  string `json:"stop_reason"`
 				} `json:"delta"`
@@ -206,6 +274,9 @@ func (a *Anthropic) Stream(ctx context.Context, req ModelRequest) (<-chan Stream
 					OutputTokens             int64 `json:"output_tokens"`
 					CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 					CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+					OutputTokensDetails      struct {
+						ThinkingTokens int64 `json:"thinking_tokens"`
+					} `json:"output_tokens_details"`
 				} `json:"usage"`
 				Error struct {
 					Type    string `json:"type"`
@@ -220,6 +291,18 @@ func (a *Anthropic) Stream(ctx context.Context, req ModelRequest) (<-chan Stream
 				usage = &Usage{InTok: ev.Message.Usage.InputTokens, OutTok: ev.Message.Usage.OutputTokens}
 			case "content_block_start":
 				blocks[ev.Index] = &blockState{kind: ev.ContentBlock.Type, id: ev.ContentBlock.ID, name: ev.ContentBlock.Name}
+				if ev.ContentBlock.Type == "thinking" {
+					if ev.ContentBlock.Thinking != "" {
+						seq++
+						ch <- StreamEvent{Kind: "reasoning_delta", SeqInTurn: seq, Reasoning: ev.ContentBlock.Thinking, Signature: ev.ContentBlock.Signature}
+					} else if ev.ContentBlock.Signature != "" {
+						seq++
+						ch <- StreamEvent{Kind: "reasoning_signature", SeqInTurn: seq, Signature: ev.ContentBlock.Signature}
+					}
+				} else if ev.ContentBlock.Type == "redacted_thinking" {
+					seq++
+					ch <- StreamEvent{Kind: "reasoning_delta", SeqInTurn: seq, Reasoning: "[已加密思维过程]", Signature: ev.ContentBlock.Data}
+				}
 			case "content_block_delta":
 				b := blocks[ev.Index]
 				if b == nil {
@@ -233,6 +316,11 @@ func (a *Anthropic) Stream(ctx context.Context, req ModelRequest) (<-chan Stream
 				case "thinking_delta":
 					seq++
 					ch <- StreamEvent{Kind: "reasoning_delta", SeqInTurn: seq, Reasoning: ev.Delta.Thinking}
+				case "signature_delta":
+					if ev.Delta.Signature != "" {
+						seq++
+						ch <- StreamEvent{Kind: "reasoning_signature", SeqInTurn: seq, Signature: ev.Delta.Signature}
+					}
 				case "input_json_delta":
 					b.args.WriteString(ev.Delta.PartialJSON)
 				}
@@ -255,6 +343,9 @@ func (a *Anthropic) Stream(ctx context.Context, req ModelRequest) (<-chan Stream
 				}
 				usage.CacheRead = ev.Usage.CacheReadInputTokens
 				usage.CacheWrite = ev.Usage.CacheCreationInputTokens
+				if ev.Usage.OutputTokensDetails.ThinkingTokens > 0 {
+					usage.ReasoningTok = ev.Usage.OutputTokensDetails.ThinkingTokens
+				}
 			case "message_stop":
 				if usage != nil {
 					ch <- StreamEvent{Kind: "usage", SeqInTurn: seq, Usage: usage}

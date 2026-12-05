@@ -11,7 +11,7 @@ import 'package:nekomata/nmp_client.dart';
 class FakeNmpClient implements NmpClientBase {
   FakeNmpClient({this.handler});
   Map<String, dynamic> Function(String method, Map<String, dynamic> params)?
-      handler;
+  handler;
   final List<Map<String, dynamic>> requests = [];
   final StreamController<Map<String, dynamic>> _events =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -20,8 +20,10 @@ class FakeNmpClient implements NmpClientBase {
   Stream<Map<String, dynamic>> get events => _events.stream;
 
   @override
-  Future<Map<String, dynamic>> request(String method,
-      [Map<String, dynamic> params = const {}]) async {
+  Future<Map<String, dynamic>> request(
+    String method, [
+    Map<String, dynamic> params = const {},
+  ]) async {
     requests.add({'method': method, 'params': params});
     if (handler != null) return handler!(method, params);
     return <String, dynamic>{};
@@ -50,7 +52,8 @@ class FakeMcpWebController implements McpWebController {
 
   @override
   Future<void> initialize(
-      Future<void> Function(JavaScriptMessage msg) onMessage) async {
+    Future<void> Function(JavaScriptMessage msg) onMessage,
+  ) async {
     initialized = true;
   }
 
@@ -68,8 +71,10 @@ class FakeMcpWebController implements McpWebController {
 void main() {
   group('sha256Hex', () {
     test('empty string matches well-known vector', () {
-      expect(sha256Hex(''),
-          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+      expect(
+        sha256Hex(''),
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      );
     });
   });
 
@@ -89,8 +94,10 @@ void main() {
         size: utf8.encode(body).length,
         csp: "default-src 'none'",
       );
-      expect(() => verifyAppBody(bad, body),
-          throwsA(isA<AppVerifyException>()));
+      expect(
+        () => verifyAppBody(bad, body),
+        throwsA(isA<AppVerifyException>()),
+      );
     });
 
     test('size mismatch fails closed', () {
@@ -104,8 +111,10 @@ void main() {
         size: a.size + 1,
         csp: a.csp,
       );
-      expect(() => verifyAppBody(bad, body),
-          throwsA(isA<AppVerifyException>()));
+      expect(
+        () => verifyAppBody(bad, body),
+        throwsA(isA<AppVerifyException>()),
+      );
     });
 
     test('oversize body fails closed', () {
@@ -125,20 +134,18 @@ void main() {
     test('fetches resource_read and verifies', () async {
       const body = '<p>app</p>';
       final client = FakeNmpClient(
-          handler: (m, p) =>
-              {'text': m == 'mcp/resource_read' ? body : ''});
+        handler: (m, p) => {'text': m == 'mcp/resource_read' ? body : ''},
+      );
       final text = await fetchAndVerifyAppBody(client, advertFor(body));
       expect(text, body);
       expect(client.requests.first['method'], 'mcp/resource_read');
-      expect(
-          (client.requests.first['params'] as Map)['server'], 'docs');
+      expect((client.requests.first['params'] as Map)['server'], 'docs');
       expect((client.requests.first['params'] as Map)['uri'], 'ui://guide');
     });
 
     test('tampered body fails closed', () async {
       const body = '<p>app</p>';
-      final client =
-          FakeNmpClient(handler: (m, p) => {'text': '<p>evil</p>'});
+      final client = FakeNmpClient(handler: (m, p) => {'text': '<p>evil</p>'});
       await expectLater(
         fetchAndVerifyAppBody(client, advertFor(body)),
         throwsA(isA<AppVerifyException>()),
@@ -156,9 +163,11 @@ void main() {
 
     test('request error fails closed', () async {
       const body = '<p>app</p>';
-      final client = FakeNmpClient(handler: (m, p) {
-        throw const NmpException(-32000, 'denied', 'scope');
-      });
+      final client = FakeNmpClient(
+        handler: (m, p) {
+          throw const NmpException(-32000, 'denied', 'scope');
+        },
+      );
       await expectLater(
         fetchAndVerifyAppBody(client, advertFor(body)),
         throwsA(isA<AppVerifyException>()),
@@ -169,7 +178,12 @@ void main() {
   group('parseAppCallMessage', () {
     test('valid with args', () {
       final r = parseAppCallMessage(
-          jsonEncode({'callId': 'c1', 'tool': 'get_doc', 'args': {'id': 7}}));
+        jsonEncode({
+          'callId': 'c1',
+          'tool': 'get_doc',
+          'args': {'id': 7},
+        }),
+      );
       expect(r.callId, 'c1');
       expect(r.tool, 'get_doc');
       expect(jsonDecode(r.argsJson), {'id': 7});
@@ -177,7 +191,8 @@ void main() {
 
     test('missing args become {}', () {
       final r = parseAppCallMessage(
-          jsonEncode({'callId': 'c1', 'tool': 'get_doc'}));
+        jsonEncode({'callId': 'c1', 'tool': 'get_doc'}),
+      );
       expect(r.argsJson, '{}');
     });
 
@@ -190,11 +205,18 @@ void main() {
         jsonEncode({'callId': 'c'}),
         jsonEncode({'callId': '', 'tool': 'x'}),
         jsonEncode({'callId': 'c', 'tool': ''}),
-        jsonEncode({'callId': 'c', 'tool': 'x', 'args': [1]}),
+        jsonEncode({
+          'callId': 'c',
+          'tool': 'x',
+          'args': [1],
+        }),
         jsonEncode({'callId': 'c', 'tool': 'x', 'args': 's'}),
       ]) {
-        expect(() => parseAppCallMessage(bad), throwsFormatException,
-            reason: bad);
+        expect(
+          () => parseAppCallMessage(bad),
+          throwsFormatException,
+          reason: bad,
+        );
       }
     });
   });
@@ -202,16 +224,18 @@ void main() {
   group('buildAppCallParams', () {
     test('exact wire keys for gateway pstr', () {
       final req = parseAppCallMessage(
-          jsonEncode({'callId': 'c9', 'tool': 't', 'args': {'a': 1}}));
-      expect(
-        buildAppCallParams(server: 'docs', req: req),
-        {
-          'server': 'docs',
-          'call_id': 'c9',
+        jsonEncode({
+          'callId': 'c9',
           'tool': 't',
-          'args_json': '{"a":1}',
-        },
+          'args': {'a': 1},
+        }),
       );
+      expect(buildAppCallParams(server: 'docs', req: req), {
+        'server': 'docs',
+        'call_id': 'c9',
+        'tool': 't',
+        'args_json': '{"a":1}',
+      });
     });
   });
 
@@ -245,14 +269,14 @@ void main() {
   group('handleAppCallMessage', () {
     test('routes app_call with pinned server and resolves page', () async {
       final client = FakeNmpClient(
-          handler: (m, p) => {'result': 'doc-body', 'call_id': 'c1'});
+        handler: (m, p) => {'result': 'doc-body', 'call_id': 'c1'},
+      );
       final controller = FakeMcpWebController();
       await handleAppCallMessage(
         client: client,
         server: 'docs',
         controller: controller,
-        rawMessage:
-            jsonEncode({'callId': 'c1', 'tool': 'get_doc', 'args': {}}),
+        rawMessage: jsonEncode({'callId': 'c1', 'tool': 'get_doc', 'args': {}}),
       );
       final sent = client.requests.single;
       expect(sent['method'], 'mcp/app_call');
@@ -267,9 +291,11 @@ void main() {
     });
 
     test('core failure rejects the page call', () async {
-      final client = FakeNmpClient(handler: (m, p) {
-        throw const NmpException(-32000, 'denied', 'scope');
-      });
+      final client = FakeNmpClient(
+        handler: (m, p) {
+          throw const NmpException(-32000, 'denied', 'scope');
+        },
+      );
       final controller = FakeMcpWebController();
       await handleAppCallMessage(
         client: client,
@@ -296,25 +322,27 @@ void main() {
   });
 
   group('widgets', () {
-    testWidgets('loading shows spinner, mismatch shows warning (no webview)',
-        (tester) async {
+    testWidgets('loading shows spinner, mismatch shows warning (no webview)', (
+      tester,
+    ) async {
       const body = '<p>app</p>';
-      final client =
-          FakeNmpClient(handler: (m, p) => {'text': '<p>evil</p>'});
+      final client = FakeNmpClient(handler: (m, p) => {'text': '<p>evil</p>'});
       var webViewBuilt = false;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: McpAppView(
-            client: client,
-            app: advertFor(body),
-            controllerFactory: () => FakeMcpWebController(),
-            webViewBuilder: (_) {
-              webViewBuilt = true;
-              return const Placeholder();
-            },
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: McpAppView(
+              client: client,
+              app: advertFor(body),
+              controllerFactory: () => FakeMcpWebController(),
+              webViewBuilder: (_) {
+                webViewBuilt = true;
+                return const Placeholder();
+              },
+            ),
           ),
         ),
-      ));
+      );
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       await tester.pumpAndSettle();
       // Hash mismatch: warning card, platform view never built.
@@ -322,22 +350,27 @@ void main() {
       expect(webViewBuilt, isFalse);
     });
 
-    testWidgets('verified body loads into controller and builds stub',
-        (tester) async {
+    testWidgets('verified body loads into controller and builds stub', (
+      tester,
+    ) async {
       const body = '<p>app</p>';
       final client = FakeNmpClient(handler: (m, p) => {'text': body});
       final fake = FakeMcpWebController();
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: McpAppView(
-            client: client,
-            app: advertFor(body),
-            controllerFactory: () => fake,
-            webViewBuilder: (_) => const Text('SANDBOXED_WEBVIEW',
-                textDirection: TextDirection.ltr),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: McpAppView(
+              client: client,
+              app: advertFor(body),
+              controllerFactory: () => fake,
+              webViewBuilder: (_) => const Text(
+                'SANDBOXED_WEBVIEW',
+                textDirection: TextDirection.ltr,
+              ),
+            ),
           ),
         ),
-      ));
+      );
       await tester.pumpAndSettle();
       expect(find.text('SANDBOXED_WEBVIEW'), findsOneWidget);
       expect(find.text('Blocked app resource'), findsNothing);
@@ -348,9 +381,13 @@ void main() {
     testWidgets('card opens sandboxed view when onOpen set', (tester) async {
       final a = advertFor('<p>x</p>');
       var opened = false;
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: McpAppCard(app: a, onOpen: () => opened = true)),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: McpAppCard(app: a, onOpen: () => opened = true),
+          ),
+        ),
+      );
       // Card body is inside the ExpansionTile: expand first.
       await tester.tap(find.textContaining('ui://guide'));
       await tester.pumpAndSettle();
@@ -363,7 +400,10 @@ void main() {
     testWidgets('card without onOpen keeps metadata text', (tester) async {
       final a = advertFor('<p>x</p>');
       await tester.pumpWidget(
-          MaterialApp(home: Scaffold(body: McpAppCard(app: a))));
+        MaterialApp(
+          home: Scaffold(body: McpAppCard(app: a)),
+        ),
+      );
       expect(find.text('Open sandboxed view'), findsNothing);
       expect(find.textContaining('ui://guide'), findsOneWidget);
     });

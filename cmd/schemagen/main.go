@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -13,11 +14,11 @@ func main() {
 	out := outputPath()
 	b, err := json.MarshalIndent(api.Schema(), "", "  ")
 	if err != nil {
-		panic(err)
+		log.Fatalf("schemagen: marshal schema: %v", err)
 	}
 	b = append(b, '\n')
 	if err := os.WriteFile(out, b, 0644); err != nil {
-		panic(err)
+		log.Fatalf("schemagen: write %s: %v", out, err)
 	}
 }
 

@@ -58,3 +58,24 @@ func TestDispatchFlow(t *testing.T) {
 	}
 	_ = domain.KindUserMessage
 }
+
+func TestApprovalThreadBinding(t *testing.T) {
+	gw := New(nil)
+	id := gw.approvals.Request("th-A", "shell", "tool", map[string]any{})
+	_, rpcErr := gw.Dispatch(context.Background(), "c1", api.Request{JSONRPC: "2.0", ID: "1",
+		Method: "approval/respond", Params: map[string]any{"approval_id": id, "decision": "allow", "thread_id": "th-B"}})
+	if rpcErr == nil {
+		t.Fatal("cross-thread approval/respond must be rejected")
+	}
+	res, rpcErr := gw.Dispatch(context.Background(), "c1", api.Request{JSONRPC: "2.0", ID: "2",
+		Method: "approval/respond", Params: map[string]any{"approval_id": id, "decision": "allow", "thread_id": "th-A"}})
+	if rpcErr != nil || res == nil {
+		t.Fatalf("same-thread respond must pass: %v", rpcErr)
+	}
+	eid := gw.approvals.ElicitRequest("th-A", nil, "pick")
+	_, rpcErr = gw.Dispatch(context.Background(), "c1", api.Request{JSONRPC: "2.0", ID: "3",
+		Method: "elicit/respond", Params: map[string]any{"elicit_id": eid, "thread_id": "th-B", "result": map[string]any{}}})
+	if rpcErr == nil {
+		t.Fatal("cross-thread elicit/respond must be rejected")
+	}
+}

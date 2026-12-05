@@ -62,3 +62,33 @@ func TestIsSkillPath(t *testing.T) {
 		t.Fatal("escape should fail")
 	}
 }
+
+func TestSaveDeleteAndSpecFields(t *testing.T) {
+	base := t.TempDir()
+	sk, err := SaveSkill(base, "code-review", SaveOptions{
+		Description:            "Review pull requests carefully",
+		Body:                   "# Steps\n1. Check diff\n",
+		DisableModelInvocation: true,
+		AllowedTools:           []string{"read", "grep"},
+		License:                "MIT",
+		Scope:                  "global",
+	})
+	if err != nil {
+		t.Fatalf("SaveSkill: %v", err)
+	}
+	if sk.Broken || len(sk.Warnings) > 0 {
+		t.Fatalf("unexpected broken/warnings: %+v", sk)
+	}
+	if !sk.DisableModelInvocation || len(sk.AllowedTools) != 2 || sk.License != "MIT" {
+		t.Fatalf("spec fields mismatch: %+v", sk)
+	}
+	if _, err := SaveSkill(base, "../bad", SaveOptions{Description: "x"}); err == nil {
+		t.Fatal("expected invalid name error")
+	}
+	if err := DeleteSkill(base, "code-review"); err != nil {
+		t.Fatalf("DeleteSkill: %v", err)
+	}
+	if got := Discover([]Root{{Scope: "global", Dir: base}}); len(got) != 0 {
+		t.Fatalf("expected deleted, got %+v", got)
+	}
+}

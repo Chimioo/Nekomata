@@ -54,3 +54,18 @@ func TestElicitNoExpiry(t *testing.T) {
 		t.Fatal("answered elicit not cancellable")
 	}
 }
+
+func TestApprovalEvictionBounded(t *testing.T) {
+	a := NewApprovals()
+	for i := 0; i < 2100; i++ {
+		id := a.Request("th", "shell", "tool", nil)
+		a.Respond(id, true, "d", nil)
+	}
+	if len(a.items) > maxApprovals {
+		t.Fatalf("approvals must evict, got %d", len(a.items))
+	}
+	pend := a.Request("th", "shell", "tool", nil)
+	if _, ok := a.Get(pend); !ok {
+		t.Fatal("pending must survive eviction")
+	}
+}

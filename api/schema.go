@@ -24,40 +24,16 @@ func Schema() map[string]any {
 		"SearchHit":        schemaOf(reflect.TypeOf(SearchHit{})),
 	}
 	methods := map[string]any{}
-	scopes := map[string]string{
-		"initialize": "none", "authenticate": "none", "authenticate/challenge": "none",
-		"thread/list": "observe", "thread/read": "observe", "thread/search": "observe",
-		"thread/attach": "observe", "thread/detach": "observe",
-		"turn/compact": "chat",
-		"config/read": "observe", "config/schema": "observe",
-		"system/info": "observe", "system/doctor": "observe", "system/usage": "observe", "system/ping": "observe",
-		"executor/list": "observe", "executor/run": "exec-proxy", "skill/list": "observe", "skill/read": "observe",
-		"hook/list": "observe", "mcp/list": "observe", "mcp/status": "observe",
-		"thread/create": "chat", "thread/fork": "chat", "thread/rename": "chat",
-		"thread/archive": "chat", "thread/delete": "chat",
-		"turn/start": "chat", "turn/steer": "chat", "turn/interrupt": "chat",
-		"approval/respond": "chat", "approval/list": "chat", "approval/get": "chat",
-		"elicit/respond": "chat", "elicit/list": "chat",
-		"fs/list": "chat", "fs/stat": "chat", "fs/read": "chat",
-		"blob/put": "chat", "blob/get": "chat",
-		"memory/list": "chat", "memory/search": "chat", "memory/write": "chat",
-		"memory/update": "chat", "memory/delete": "chat",
-		"config/write": "admin", "provider/list": "observe", "provider/models": "observe",
-		"provider/test": "admin", "provider/setSecret": "admin",
-		"mcp/call": "admin", "mcp/restart": "admin", "mcp/oauthCallback": "none",
-		"mcp/setEnabled": "admin",
-		"mcp/app_call": "admin", "mcp/oauth_start": "admin", "mcp/oauth_refresh": "admin",
-		"mcp/resource_list": "observe", "mcp/resource_read": "observe",
-		"mcp/prompt_list": "observe", "mcp/prompt_get": "observe",
-		"hook/test": "admin", "skill/enable": "admin",
-		"device/list": "admin", "device/revoke": "admin", "device/pair": "none",
-	}
 	for _, m := range MethodWhitelist {
-		sc := scopes[m]
-		if sc == "" {
-			sc = "chat"
+		spec, _ := MethodSpecFor(m)
+		entry := map[string]any{"scope": spec.Scope}
+		if spec.AuthExempt {
+			entry["auth_exempt"] = true
 		}
-		methods[m] = map[string]any{"scope": sc}
+		if spec.Sensitive {
+			entry["sensitive"] = true
+		}
+		methods[m] = entry
 	}
 	return map[string]any{
 		"$schema":    "https://json-schema.org/draft/2020-12/schema",

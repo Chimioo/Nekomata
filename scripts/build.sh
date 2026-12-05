@@ -1,5 +1,9 @@
 #!/usr/bin/env sh
-# Cross-build the single nekomata binary (CGO-free).
+# Headless Core-only cross-build (CGO-free, no UI).
+#
+# This is the "specially compiled Core" distribution: CLI/serve/exec/relay on
+# every supported target. Self-contained app packages (Core + Flutter UI) are
+# produced by scripts/build-app.sh instead.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out=${OUT:-"$root/dist"}
@@ -16,4 +20,4 @@ do
   echo "building $3 ($1/$2)"
   (cd "$root" && CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -o "$out/$3" ./cmd/nekomata)
 done
-echo "done -> $out"
+echo "headless Core-only build done -> $out (no UI; use scripts/build-app.sh for Core+UI)"

@@ -15,50 +15,73 @@ type CoreService interface {
 	CASApproval(id, fromStatus, toStatus string, resp map[string]any) (bool, error)
 }
 
-// AdvancedCore is the extended NMP surface (Plan 01 §4). The gateway
-// type-asserts it so minimal test doubles remain valid.
-type AdvancedCore interface {
-	CoreService
-
-	// thread
+// ThreadAPI is the extended thread surface (Plan 01 §4).
+type ThreadAPI interface {
 	ListThreadsPaged(projectID string, limit int, cursor string, archived bool) ([]Thread, string, error)
 	ForkThread(threadID string, atSeq int64, title string) (Thread, error)
 	UpdateThreadTitle(threadID, title string) error
+	// GenerateThreadTitle derives a concise title from the conversation via
+	// the active model and returns the updated thread. force=false only fills
+	// placeholder titles; force=true regenerates on demand.
+	GenerateThreadTitle(threadID string, force bool) (Thread, error)
 	ArchiveThread(threadID string, archived int) error
 	SearchThreads(query string, projectID *string, limit int) ([]SearchHit, error)
+}
 
-	// turn
+// TurnAPI is the extended turn surface.
+type TurnAPI interface {
 	StartTurnFull(threadID, text string, attachments []map[string]any, overrides map[string]any, clientReqID string) (string, error)
 	SteerTurn(threadID, message string) error
 	InterruptTurn(threadID string) error
 	// CompactThread forces an L2 compaction with operator focus (Plan 05 §5.5);
 	// returns the appended compaction item.
 	CompactThread(threadID, focus string) (Item, error)
+}
 
-	// approvals / elicitation
+// ApprovalAPI is the approvals/elicitation surface. CreateApproval and
+// CASApproval remain on CoreService for the minimal gateway path.
+type ApprovalAPI interface {
 	GetApproval(id string) (map[string]any, error)
 	ListApprovals(threadID, status string, limit int) ([]map[string]any, error)
 	CreateElicitation(threadID string, schema map[string]any, prompt string) (string, error)
 	CreateElicitationWithID(id, threadID string, schema map[string]any, prompt string) error
 	ResolveElicitation(id string, result map[string]any) error
 	ListElicitations(threadID string) ([]map[string]any, error)
+}
 
-	// config
+// ConfigAPI is the four-layer configuration surface.
+type ConfigAPI interface {
 	ConfigRead(scope, projectID, threadID string, keys []string) (map[string]any, int64, error)
 	ConfigWrite(scope, projectID, threadID string, patch map[string]any, actorNote string) (int64, error)
 	ConfigSchema() map[string]any
+}
 
-	// provider
+// ProviderAPI is the provider registry surface.
+type ProviderAPI interface {
 	ProviderList() []ProviderInfo
 	ProviderTest(providerID, model string) (map[string]any, error)
-	ProviderSetSecret(name, value string) error
+	ProviderSetSecret(name, value string, persist bool) error
+	// ProviderSave replaces one provider table (global scope) and hot-reloads
+	// the hub; cfgMap uses snake_case TOML keys. ProviderDelete removes one
+	// provider. ProviderFetchModels lists upstream model ids for
+	// OpenAI-compatible endpoints.
+	ProviderSave(providerID string, cfgMap map[string]any) (int64, error)
+	ProviderDelete(providerID string) (int64, error)
+	ProviderFetchModels(providerID, baseURL, apiKey, apiType string) (map[string]any, error)
+}
 
-	// mcp / skill / hook
+// MCPAPI is the MCP lifecycle, tool, resource, prompt, app and OAuth surface.
+type MCPAPI interface {
 	MCPList() []map[string]any
+	MCPToolList(server string) []map[string]any
 	MCPRestart(server string) error
+	MCPTest(ctx context.Context, server string) (map[string]any, error)
 	// MCPSetEnabled flips a server live without a Core restart (disable is
 	// immediate; enable connects with StartAll semantics).
-	MCPSetEnabled(ctx context.Context, server string, enabled bool) error	// MCPAppCall routes one sandbox page tool call into the owning server
+	MCPSetEnabled(ctx context.Context, server string, enabled bool) error
+	MCPSave(ctx context.Context, server string, cfgMap map[string]any) (int64, error)
+	MCPDelete(server string) (int64, error)
+	// MCPAppCall routes one sandbox page tool call into the owning server
 	// (Plan 09 §5 page → Core → MCP → page round trip).
 	MCPAppCall(server, callID, tool, args string) (map[string]any, error)
 	// MCPOAuthStart begins the device-code flow; MCPOAuthCallback exchanges
@@ -73,38 +96,97 @@ type AdvancedCore interface {
 	MCPResourceRead(server, uri string) (string, error)
 	MCPPromptList(server string) []map[string]any
 	MCPPromptGet(server, name, args string) (string, error)
+	// MCPCall invokes one namespaced tool (wire "server/tool").
+	MCPCall(server, tool, args string) (string, error)
+}
+
+// SkillHookAPI is the skill/hook discovery, management, and hook dry-run surface.
+type SkillHookAPI interface {
 	SkillList(scope string) []map[string]any
 	SkillRead(name string) (string, error)
+	SkillSave(name, scope string, cfgMap map[string]any) error
+	SkillDelete(name, scope string) error
+	SkillSetEnabled(name string, enabled bool) (int64, error)
+	SkillReload() ([]map[string]any, error)
 	HookList() []map[string]any
 	HookTest(event string, payload map[string]any) (map[string]any, error)
+}
 
-	// memory
+// MemoryAPI is the three-scope memory surface.
+type MemoryAPI interface {
 	MemoryList(scope, scopeID string, limit int) ([]map[string]any, error)
 	MemorySearch(query, scope, scopeID string, limit int) ([]map[string]any, error)
 	MemoryWrite(scope, scopeID, kind, content string) (string, error)
 	MemoryUpdate(id string, patch map[string]any) error
 	MemoryDelete(id string) error
+}
 
-	// fs / blob
-	FSList(path string) ([]map[string]any, error)
-	FSRead(path string, offset, limit int) (string, error)
+// FileAPI is the workspace-aware fs/blob surface (empty workspaceID ==
+// default; thread moves rebind future relative paths via the new workspace).
+type FileAPI interface {
+	FSList(workspaceID, path string) ([]map[string]any, error)
+	FSRead(workspaceID, path string, offset, limit int) (string, error)
+	// FSWrite creates/overwrites path (workspace-guarded, atomic).
+	FSWrite(workspaceID, path, content string) (int64, error)
 	BlobPut(blobID string, chunkIndex int, data []byte, eof bool, mime string) (map[string]any, error)
 	BlobGet(sha string, offset, length int) ([]byte, bool, int64, error)
+}
 
-	// device / system
+// WorkspaceAPI is the opencode worktree analogue: an isolated directory per
+// task, with thread/move rebinding at the next safe boundary.
+type WorkspaceAPI interface {
+	WorkspaceList() ([]map[string]any, error)
+	WorkspaceCreate(name, branch, base string) (map[string]any, error)
+	// WorkspaceAdd registers an existing directory (nothing is created or
+	// deleted on disk; removal only unregisters the record).
+	WorkspaceAdd(name, path string) (map[string]any, error)
+	WorkspaceRemove(id string, force bool) error
+	WorkspaceDiff(workspaceID string) (map[string]any, error)
+	WorkspaceThreadDiff(workspaceID, threadID string) (map[string]any, error)
+	WorkspaceSnapshots(workspaceID, threadID string, limit int) ([]map[string]any, error)
+	WorkspaceSnapshotCreate(workspaceID, label, threadID string) (map[string]any, error)
+	WorkspaceCompare(workspaceID, fromID, toID string, paths []string) (map[string]any, error)
+	WorkspaceRollback(workspaceID, snapshotID string, paths []string) (map[string]any, error)
+	WorkspaceBaselineReset(workspaceID string) (map[string]any, error)
+	ThreadMove(threadID, workspaceID string) (Thread, error)
+}
+
+// SystemAPI is device/system/usage and workspace-trust surface.
+type SystemAPI interface {
 	DeviceList() []map[string]any
 	DeviceRevoke(deviceID string) error
 	Usage(threadID string, limit int) ([]map[string]any, error)
 	RequestLog(threadID string) []map[string]any
-
 	// workspace trust (Plan 04 §5)
 	TrustStatus(projectID string) (trusted bool, fingerprint string, err error)
 	ApproveTrust(projectID, deviceID string) error
+}
 
-	// events: subscribe a gateway connection to a thread; fn is called for
-	// item/*, turn/*, notification/*, approval/*, elicit/* events.
+// EventAPI pipes Core events to gateway connections.
+type EventAPI interface {
+	// Subscribe a gateway connection to a thread; fn is called for item/*,
+	// turn/*, notification/*, approval/*, elicit/* events.
 	Subscribe(connID string, fn func(threadID, method string, params map[string]any))
 	Unsubscribe(connID string)
+}
+
+// AdvancedCore is the extended NMP surface (Plan 01 §4), composed from
+// capability groups so callers can depend on the smallest slice they need.
+// The gateway type-asserts it so minimal test doubles remain valid.
+type AdvancedCore interface {
+	CoreService
+	ThreadAPI
+	TurnAPI
+	ApprovalAPI
+	ConfigAPI
+	ProviderAPI
+	MCPAPI
+	SkillHookAPI
+	MemoryAPI
+	FileAPI
+	WorkspaceAPI
+	SystemAPI
+	EventAPI
 }
 
 type SearchHit struct {

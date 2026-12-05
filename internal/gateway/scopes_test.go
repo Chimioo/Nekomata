@@ -20,6 +20,9 @@ func TestScopeMatrix(t *testing.T) {
 		{ScopeChat, "turn/start", true},
 		{ScopeChat, "config/write", false},
 		{ScopeAdmin, "config/write", true},
+		{ScopeChat, "workspace/add", false},
+		{ScopeAdmin, "workspace/add", true},
+		{ScopeChat, "workspace/create", true},
 		{ScopeChat, "executor/start", false},
 		{ScopeExecProxy, "executor/start", true},
 		{ScopeExecProxy, "thread/list", false},
@@ -28,6 +31,69 @@ func TestScopeMatrix(t *testing.T) {
 		if got := authorize(c.have, c.method); got != c.want {
 			t.Fatalf("authorize(%s,%s)=%v want %v", c.have, c.method, got, c.want)
 		}
+	}
+}
+
+// Regression: remote authenticate used to fall through the old prefix switch
+// to the deny-side default (chat) and was rejected before Pairing could even
+// run. The method contract now says none + auth-exempt.
+func TestRemoteAuthenticateNotScopeDenied(t *testing.T) {
+	gw := NewRemote(nil)
+	_, rpcErr := gw.Dispatch(context.Background(), "c1", api.Request{
+		JSONRPC: "2.0", ID: "1", Method: "authenticate", Params: map[string]any{},
+	})
+	if rpcErr != nil && rpcErr.Code == api.CodeScope {
+		t.Fatalf("authenticate must pass scope, got %+v", rpcErr)
+	}
+}
+
+func TestPreAuthContract(t *testing.T) {
+	for _, m := range []string{"initialize", "authenticate/challenge", "authenticate", "system/info", "device/pair", "mcp/oauthCallback"} {
+		if !authorize(ScopeNone, m) {
+			t.Fatalf("%s must be reachable before auth", m)
+		}
+		if !api.IsAuthExempt(m) {
+			t.Fatalf("%s must be marked AuthExempt in the contract", m)
+		}
+	}
+	if authorize(ScopeNone, "thread/list") {
+		t.Fatal("thread/list must require auth")
+	}
+	// A remote, unauthenticated connection must reach the public hello info
+	// (Plan 01 §3.1) instead of getting a scope error.
+	gw := NewRemote(stubCore{})
+	if _, rpcErr := gw.Dispatch(context.Background(), "c1", api.Request{
+		JSONRPC: "2.0", ID: "1", Method: "system/info", Params: map[string]any{},
+	}); rpcErr != nil && rpcErr.Code == api.CodeScope {
+		t.Fatalf("system/info must be pre-auth reachable, got %+v", rpcErr)
+	}
+}
+
+func TestReadOnlyScopes(t *testing.T) {
+	for _, m := range []string{"provider/list", "provider/models", "system/ping", "thread/detach"} {
+		if !authorize(ScopeObserve, m) {
+			t.Fatalf("%s should be observe-scoped", m)
+		}
+	}
+	if authorize(ScopeChat, "device/confirm") {
+		t.Fatal("device/confirm is the admin counterpart to device/pair")
+	}
+}
+
+// Every whitelisted method must have metadata, and unknown methods retain the
+// historical deny-side default.
+func TestMethodContractCoverage(t *testing.T) {
+	for _, m := range api.MethodWhitelist {
+		spec, ok := api.MethodSpecFor(m)
+		if !ok {
+			t.Fatalf("method %s missing from api/methods.go", m)
+		}
+		if requiredScope(m) != Scope(spec.Scope) {
+			t.Fatalf("%s scope drift: gateway=%s contract=%s", m, requiredScope(m), spec.Scope)
+		}
+	}
+	if got := requiredScope("no/such-method"); got != ScopeChat {
+		t.Fatalf("unknown method scope = %s, want chat", got)
 	}
 }
 

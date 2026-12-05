@@ -104,10 +104,7 @@ class NoiseKeypair {
     }
     final kp = await _x.newKeyPairFromSeed(raw);
     final pub = await kp.extractPublicKey();
-    return NoiseKeypair(
-      Uint8List.fromList(raw),
-      Uint8List.fromList(pub.bytes),
-    );
+    return NoiseKeypair(Uint8List.fromList(raw), Uint8List.fromList(pub.bytes));
   }
 
   static void checkPublicKey(List<int> raw) {
@@ -293,18 +290,18 @@ class NoiseHandshake {
   bool complete = false;
 
   static NoiseHandshake xxInitiator(NoiseKeypair s) => NoiseHandshake._(
-        symm: _SymmetricState.named(protocolXX),
-        localStatic: s,
-        initiator: true,
-        pattern: _patternXX,
-      );
+    symm: _SymmetricState.named(protocolXX),
+    localStatic: s,
+    initiator: true,
+    pattern: _patternXX,
+  );
 
   static NoiseHandshake xxResponder(NoiseKeypair s) => NoiseHandshake._(
-        symm: _SymmetricState.named(protocolXX),
-        localStatic: s,
-        initiator: false,
-        pattern: _patternXX,
-      );
+    symm: _SymmetricState.named(protocolXX),
+    localStatic: s,
+    initiator: false,
+    pattern: _patternXX,
+  );
 
   static NoiseHandshake ikInitiator(NoiseKeypair s, List<int> peerStatic) {
     NoiseKeypair.checkPublicKey(peerStatic);
@@ -360,13 +357,9 @@ class NoiseHandshake {
             case _Tok.ee:
               dhOut = await _dh(e, re);
             case _Tok.es:
-              dhOut = initiator
-                  ? await _dh(e, rs)
-                  : await _dh(localStatic, re);
+              dhOut = initiator ? await _dh(e, rs) : await _dh(localStatic, re);
             case _Tok.se:
-              dhOut = initiator
-                  ? await _dh(localStatic, re)
-                  : await _dh(e, rs);
+              dhOut = initiator ? await _dh(localStatic, re) : await _dh(e, rs);
             case _Tok.ss:
               if (localStatic == null || rs == null) {
                 throw const NoiseException('noise: missing dh key');
@@ -389,8 +382,7 @@ class NoiseHandshake {
   Future<Uint8List> readMessage(List<int> msg) async {
     if (complete) throw const NoiseException('noise: handshake complete');
     if (msg.length > noiseMaxHandshakeMessage) {
-      throw NoiseException(
-          'noise: handshake message too large: ${msg.length}');
+      throw NoiseException('noise: handshake message too large: ${msg.length}');
     }
     if ((msgIndex % 2 == 0) == initiator) {
       throw NoiseException('noise: turn violation at message $msgIndex');
@@ -430,13 +422,9 @@ class NoiseHandshake {
             case _Tok.ee:
               dhOut = await _dh(e, re);
             case _Tok.es:
-              dhOut = initiator
-                  ? await _dh(e, rs)
-                  : await _dh(localStatic, re);
+              dhOut = initiator ? await _dh(e, rs) : await _dh(localStatic, re);
             case _Tok.se:
-              dhOut = initiator
-                  ? await _dh(localStatic, re)
-                  : await _dh(e, rs);
+              dhOut = initiator ? await _dh(localStatic, re) : await _dh(e, rs);
             case _Tok.ss:
               if (localStatic == null || rs == null) {
                 throw const NoiseException('noise: missing dh key');

@@ -67,7 +67,8 @@ String verifyAppBody(AppAdvert app, String body) {
   }
   if (bytes.length != app.size) {
     throw AppVerifyException(
-        'size mismatch: advert ${app.size}, fetched ${bytes.length}');
+      'size mismatch: advert ${app.size}, fetched ${bytes.length}',
+    );
   }
   final sum = sha256Hex(body);
   if (sum != app.sha256.toLowerCase()) {
@@ -78,7 +79,9 @@ String verifyAppBody(AppAdvert app, String body) {
 
 /// Fetches `mcp/resource_read{server,uri}` and verifies it against [app].
 Future<String> fetchAndVerifyAppBody(
-    NmpClientBase client, AppAdvert app) async {
+  NmpClientBase client,
+  AppAdvert app,
+) async {
   late final Map<String, dynamic> res;
   try {
     res = await client.request('mcp/resource_read', {
@@ -140,13 +143,12 @@ AppCallRequest parseAppCallMessage(String raw) {
 Map<String, dynamic> buildAppCallParams({
   required String server,
   required AppCallRequest req,
-}) =>
-    {
-      'server': server,
-      'call_id': req.callId,
-      'tool': req.tool,
-      'args_json': req.argsJson,
-    };
+}) => {
+  'server': server,
+  'call_id': req.callId,
+  'tool': req.tool,
+  'args_json': req.argsJson,
+};
 
 /// The sandbox navigation policy: block everything. Takes the url for
 /// logging/future allow-listing, but today every navigation is denied —
@@ -167,7 +169,8 @@ String appErrorJs(String callId, String error) =>
 /// platform channel is ever touched.
 abstract class McpWebController {
   Future<void> initialize(
-      Future<void> Function(JavaScriptMessage msg) onMessage);
+    Future<void> Function(JavaScriptMessage msg) onMessage,
+  );
   Future<void> loadHtmlString(String html);
   Future<void> runJavaScript(String js);
 }
@@ -181,12 +184,15 @@ class RealMcpWebController implements McpWebController {
 
   @override
   Future<void> initialize(
-      Future<void> Function(JavaScriptMessage msg) onMessage) async {
+    Future<void> Function(JavaScriptMessage msg) onMessage,
+  ) async {
     await _c.setJavaScriptMode(JavaScriptMode.unrestricted);
-    await _c.setNavigationDelegate(NavigationDelegate(
-      // Deny every navigation: the app is its initial document, period.
-      onNavigationRequest: (req) => NavigationDecision.prevent,
-    ));
+    await _c.setNavigationDelegate(
+      NavigationDelegate(
+        // Deny every navigation: the app is its initial document, period.
+        onNavigationRequest: (req) => NavigationDecision.prevent,
+      ),
+    );
     await _c.addJavaScriptChannel(
       nekomataJsChannel,
       onMessageReceived: onMessage,
@@ -223,7 +229,9 @@ Future<void> handleAppCallMessage({
   }
   try {
     final res = await client.request(
-        'mcp/app_call', buildAppCallParams(server: server, req: req));
+      'mcp/app_call',
+      buildAppCallParams(server: server, req: req),
+    );
     final result = res['result']?.toString() ?? '';
     await controller.runJavaScript(appResultJs(req.callId, result));
   } catch (e) {
@@ -250,8 +258,10 @@ class McpAppScreen extends StatelessWidget {
           preferredSize: const Size.fromHeight(20),
           child: Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Text('${app.server} · sandboxed · navigation blocked',
-                style: const TextStyle(fontSize: 11)),
+            child: Text(
+              '${app.server} · sandboxed · navigation blocked',
+              style: const TextStyle(fontSize: 11),
+            ),
           ),
         ),
       ),
@@ -303,7 +313,8 @@ class _McpAppViewState extends State<McpAppView> {
       });
       return;
     }
-    final controller = (widget.controllerFactory ?? () => RealMcpWebController())();
+    final controller =
+        (widget.controllerFactory ?? () => RealMcpWebController())();
     try {
       await controller.initialize(_onJsMessage);
       await controller.loadHtmlString(html);

@@ -40,3 +40,19 @@ func TestResolveSymlinkEscape(t *testing.T) {
 		t.Fatal("symlink escape must be rejected")
 	}
 }
+
+func TestResolveForWriteRejectsReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	ro := filepath.Join(dir, "skills")
+	_ = os.MkdirAll(ro, 0755)
+	ws := WorkspaceSession{Roots: []string{dir}, ReadOnlyRoots: []string{ro}}
+	if _, err := ws.Resolve(filepath.Join(ro, "s.md")); err != nil {
+		t.Fatalf("read must allow read-only roots: %v", err)
+	}
+	if _, err := ws.ResolveForWrite(filepath.Join(ro, "s.md")); err == nil {
+		t.Fatal("write must reject read-only roots")
+	}
+	if _, err := ws.ResolveForWrite(filepath.Join(dir, "ok.txt")); err != nil {
+		t.Fatalf("write must allow writable roots: %v", err)
+	}
+}

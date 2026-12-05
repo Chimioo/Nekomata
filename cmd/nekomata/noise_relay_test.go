@@ -31,7 +31,7 @@ func (c *tapWS) SendFrame(p []byte) error {
 }
 func (c *tapWS) RecvFrame() ([]byte, error) { return c.inner.RecvFrame() }
 func (c *tapWS) Close() error               { return c.inner.Close() }
-func (c *tapWS) Kind() string                { return "tap-ws" }
+func (c *tapWS) Kind() string               { return "tap-ws" }
 
 func nmpRoundTrip(t *testing.T, send func([]byte) error, recv func() ([]byte, error)) {
 	t.Helper()

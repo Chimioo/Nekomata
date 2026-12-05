@@ -46,3 +46,21 @@ func TestAllowDenyFilter(t *testing.T) {
 		t.Fatalf("filter wrong: %+v", tools)
 	}
 }
+
+func TestToolListTestAndRemove(t *testing.T) {
+	m := NewManager()
+	m.Add(Server{ID: "docs", Transport: "http", URL: "http://x", Enabled: true, Status: "starting"},
+		fakeClient{tools: []ToolDef{{Name: "search", Description: "Search docs", Schema: `{"type":"object"}`}}})
+	res, err := m.Test(context.Background(), "docs")
+	if err != nil || res["ok"] != true || res["tools"] != 1 {
+		t.Fatalf("Test unexpected: res=%+v err=%v", res, err)
+	}
+	tl := m.ToolList("docs")
+	if len(tl) != 1 || tl[0]["wire"] != "mcp__docs__search" || tl[0]["schema"] != `{"type":"object"}` {
+		t.Fatalf("ToolList unexpected: %+v", tl)
+	}
+	m.Remove("docs")
+	if len(m.Servers()) != 0 {
+		t.Fatalf("expected server removed")
+	}
+}

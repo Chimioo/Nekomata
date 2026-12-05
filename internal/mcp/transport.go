@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
+
+	nex "nekomata/internal/exec"
+	"nekomata/internal/obs"
 )
 
 // JSON-RPC wire for the local transports (newline-delimited, 4MB cap).
@@ -49,6 +53,7 @@ type StdioClient struct {
 // StartStdio launches command with args/env/cwd and completes initialize.
 func StartStdio(ctx context.Context, command string, args, env []string, cwd string, timeout time.Duration) (*StdioClient, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
+	nex.HideWindow(cmd)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
@@ -314,6 +319,11 @@ func (c *HTTPClient) ensureInit(ctx context.Context) error {
 }
 
 func (c *HTTPClient) notify(ctx context.Context, method string, params any) error {
+	if c.HTTP == nil {
+		if err := checkMCPURL(ctx, c.URL); err != nil {
+			return err
+		}
+	}
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 	cctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
@@ -334,7 +344,17 @@ func (c *HTTPClient) doer() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return http.DefaultClient
+	return obs.NewSSRFClient(60*time.Second, true)
+}
+
+func checkMCPURL(ctx context.Context, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("bad mcp url")
+	}
+	// MCP servers are user-configured; local loopback stays usable, but LAN
+	// and cloud-metadata targets are denied (SSRF protection).
+	return obs.CheckOutboundHost(ctx, u.Hostname(), true)
 }
 
 // SetAuthHeader replaces the Authorization header on live requests
@@ -372,6 +392,11 @@ func (c *HTTPClient) post(ctx context.Context, method string, params any) (json.
 }
 
 func (c *HTTPClient) postOnce(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if c.HTTP == nil {
+		if err := checkMCPURL(ctx, c.URL); err != nil {
+			return nil, err
+		}
+	}
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID

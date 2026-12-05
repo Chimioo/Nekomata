@@ -45,6 +45,26 @@ func applyMap(m map[string]any, c *Config) error {
 			c.Profiles[name] = ref
 		}
 	}
+	if rm, ok := m["recent_models"].([]any); ok {
+		out := make([]ProfileRef, 0, len(rm))
+		for _, raw := range rm {
+			sub, ok := asMap(raw)
+			if !ok {
+				continue
+			}
+			var ref ProfileRef
+			if v, ok := asString(sub["provider"]); ok {
+				ref.Provider = v
+			}
+			if v, ok := asString(sub["model"]); ok {
+				ref.Model = v
+			}
+			if ref.Provider != "" && ref.Model != "" {
+				out = append(out, ref)
+			}
+		}
+		c.RecentModels = out
+	}
 	if mm, ok := asMap(m["mcp"]); ok {
 		applyMCP(mm, c)
 	}
@@ -110,8 +130,15 @@ func applyMap(m map[string]any, c *Config) error {
 }
 
 func applyProvider(sub map[string]any, p *ProviderCfg) {
+	applyStringField(sub, "display_name", &p.DisplayName)
+	applyStringField(sub, "remark", &p.Remark)
+	applyStringField(sub, "homepage", &p.Homepage)
 	applyStringField(sub, "api_type", &p.APIType)
 	applyStringField(sub, "base_url", &p.BaseURL)
+	applyStringField(sub, "user_agent", &p.UserAgent)
+	if v, ok := asBool(sub["full_url"]); ok {
+		p.FullURL = v
+	}
 	if v, ok := asBool(sub["unsafe_override"]); ok {
 		p.UnsafeOverride = v
 	}
@@ -205,6 +232,8 @@ func applyProvider(sub map[string]any, p *ProviderCfg) {
 				continue
 			}
 			cur := p.Models[name]
+			applyStringField(mo, "display_name", &cur.DisplayName)
+			applyStringField(mo, "reasoning_level", &cur.ReasoningLevel)
 			if v, ok := asInt(mo["context"]); ok {
 				cur.Context = int(v)
 			}

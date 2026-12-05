@@ -12,8 +12,15 @@ import (
 type SessionQueue struct {
 	mu       sync.Mutex
 	control  [][]byte
-	data     [][]byte
+	data     []queuedFrame
 	combined int64 // total_bytes guard: merged delta bytes conserved
+}
+
+// queuedFrame keeps the method beside its frame so coalescing no longer has
+// to re-parse JSON on every Push to discover the previous frame's method.
+type queuedFrame struct {
+	frame  []byte
+	method string
 }
 
 const (
@@ -34,19 +41,23 @@ func (q *SessionQueue) Push(frame []byte, method string) error {
 		q.combined += int64(len(frame))
 		return nil
 	}
-	if isMergeableMethod(method) && len(q.data) > 0 && lastMethod(q.data[len(q.data)-1]) == method {
-		prev := q.data[len(q.data)-1]
+	if isMergeableMethod(method) && len(q.data) > 0 && q.data[len(q.data)-1].method == method {
+		prev := q.data[len(q.data)-1].frame
 		q.combined -= int64(len(prev))
-		merged := mergeDelta(prev, frame)
+		// prev is owned by the queue, so appending in place reuses its
+		// capacity when available (still one logical merged frame).
+		merged := append(prev, '\n')
+		merged = append(merged, frame...)
 		q.combined += int64(len(merged))
-		q.data[len(q.data)-1] = merged
+		q.data[len(q.data)-1].frame = merged
 		return nil
 	}
 	if len(q.data) >= maxData {
-		q.combined -= int64(len(q.data[0]))
+		q.combined -= int64(len(q.data[0].frame))
+		q.data[0] = queuedFrame{} // drop the reference so old bytes can be GC'd
 		q.data = q.data[1:]
 	}
-	q.data = append(q.data, append([]byte(nil), frame...))
+	q.data = append(q.data, queuedFrame{frame: append([]byte(nil), frame...), method: method})
 	q.combined += int64(len(frame))
 	return nil
 }
@@ -57,12 +68,14 @@ func (q *SessionQueue) Pop() ([]byte, bool) {
 	defer q.mu.Unlock()
 	if len(q.control) > 0 {
 		f := q.control[0]
+		q.control[0] = nil // release the popped frame
 		q.control = q.control[1:]
 		q.combined -= int64(len(f))
 		return f, true
 	}
 	if len(q.data) > 0 {
-		f := q.data[0]
+		f := q.data[0].frame
+		q.data[0] = queuedFrame{} // release the popped frame
 		q.data = q.data[1:]
 		q.combined -= int64(len(f))
 		return f, true
@@ -102,15 +115,6 @@ func lastMethod(frame []byte) string {
 		return ""
 	}
 	return s[:j]
-}
-
-// mergeDelta keeps total_bytes conserved: concatenates payloads.
-func mergeDelta(a, b []byte) []byte {
-	out := make([]byte, 0, len(a)+len(b))
-	out = append(out, a...)
-	out = append(out, '\n')
-	out = append(out, b...)
-	return out
 }
 
 type errQueueFull struct{}

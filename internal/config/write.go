@@ -39,6 +39,162 @@ func WritePatch(path string, patch map[string]any) error {
 	return os.Rename(tmp, path)
 }
 
+// WriteProvider replaces one provider table (providers.<id>) in the TOML file
+// at path, preserving every other section. Unlike WritePatch (deep-merge),
+// the provider entry — including its models map — is fully replaced so model
+// deletions from the UI take effect. The map must already use snake_case
+// TOML keys (api_type, base_url, ...); it is validated on next Reload.
+func WriteProvider(path, id string, provider map[string]any) error {
+	if path == "" {
+		return errx.InvalidConfig("config path required")
+	}
+	if id == "" {
+		return errx.InvalidConfig("provider id required")
+	}
+	cur := map[string]any{}
+	if b, err := os.ReadFile(path); err == nil {
+		m, derr := decodeTOML(string(b))
+		if derr != nil {
+			return errx.InvalidConfig("existing config invalid: " + derr.Error())
+		}
+		cur = m
+	} else if !os.IsNotExist(err) {
+		return errx.Wrap(errx.KindInternal, "read config", err)
+	}
+	provs, _ := cur["providers"].(map[string]any)
+	if provs == nil {
+		provs = map[string]any{}
+	}
+	provs[id] = provider
+	cur["providers"] = provs
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return errx.Wrap(errx.KindInternal, "mkdir config", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(encodeTOML(cur)), 0600); err != nil {
+		return errx.Wrap(errx.KindInternal, "write config", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// DeleteProvider removes providers.<id> from the TOML file at path.
+// Missing files or ids are not errors (idempotent delete for the UI).
+func DeleteProvider(path, id string) error {
+	if path == "" {
+		return errx.InvalidConfig("config path required")
+	}
+	if id == "" {
+		return errx.InvalidConfig("provider id required")
+	}
+	cur := map[string]any{}
+	if b, err := os.ReadFile(path); err == nil {
+		m, derr := decodeTOML(string(b))
+		if derr != nil {
+			return errx.InvalidConfig("existing config invalid: " + derr.Error())
+		}
+		cur = m
+	} else if os.IsNotExist(err) {
+		return nil
+	} else {
+		return errx.Wrap(errx.KindInternal, "read config", err)
+	}
+	provs, _ := cur["providers"].(map[string]any)
+	if provs == nil {
+		return nil
+	}
+	if _, ok := provs[id]; !ok {
+		return nil
+	}
+	delete(provs, id)
+	cur["providers"] = provs
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(encodeTOML(cur)), 0600); err != nil {
+		return errx.Wrap(errx.KindInternal, "write config", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// WriteMCPServer replaces one MCP server table (mcp.servers.<id>) in the TOML
+// file at path, preserving every other section.
+func WriteMCPServer(path, id string, server map[string]any) error {
+	if path == "" {
+		return errx.InvalidConfig("config path required")
+	}
+	if id == "" {
+		return errx.InvalidConfig("mcp server id required")
+	}
+	cur := map[string]any{}
+	if b, err := os.ReadFile(path); err == nil {
+		m, derr := decodeTOML(string(b))
+		if derr != nil {
+			return errx.InvalidConfig("existing config invalid: " + derr.Error())
+		}
+		cur = m
+	} else if !os.IsNotExist(err) {
+		return errx.Wrap(errx.KindInternal, "read config", err)
+	}
+	mcpMap, _ := cur["mcp"].(map[string]any)
+	if mcpMap == nil {
+		mcpMap = map[string]any{}
+	}
+	servers, _ := mcpMap["servers"].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers[id] = server
+	mcpMap["servers"] = servers
+	cur["mcp"] = mcpMap
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return errx.Wrap(errx.KindInternal, "mkdir config", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(encodeTOML(cur)), 0600); err != nil {
+		return errx.Wrap(errx.KindInternal, "write config", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// DeleteMCPServer removes mcp.servers.<id> from the TOML file at path.
+func DeleteMCPServer(path, id string) error {
+	if path == "" {
+		return errx.InvalidConfig("config path required")
+	}
+	if id == "" {
+		return errx.InvalidConfig("mcp server id required")
+	}
+	cur := map[string]any{}
+	if b, err := os.ReadFile(path); err == nil {
+		m, derr := decodeTOML(string(b))
+		if derr != nil {
+			return errx.InvalidConfig("existing config invalid: " + derr.Error())
+		}
+		cur = m
+	} else if os.IsNotExist(err) {
+		return nil
+	} else {
+		return errx.Wrap(errx.KindInternal, "read config", err)
+	}
+	mcpMap, _ := cur["mcp"].(map[string]any)
+	if mcpMap == nil {
+		return nil
+	}
+	servers, _ := mcpMap["servers"].(map[string]any)
+	if servers == nil {
+		return nil
+	}
+	if _, ok := servers[id]; !ok {
+		return nil
+	}
+	delete(servers, id)
+	mcpMap["servers"] = servers
+	cur["mcp"] = mcpMap
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(encodeTOML(cur)), 0600); err != nil {
+		return errx.Wrap(errx.KindInternal, "write config", err)
+	}
+	return os.Rename(tmp, path)
+}
+
 // mergeLayerMaps deep-merges patch onto base; *_append appends lists.
 func mergeLayerMaps(base, patch map[string]any) map[string]any {
 	out := map[string]any{}

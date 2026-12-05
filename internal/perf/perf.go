@@ -9,8 +9,8 @@
 // pure-memory under -tags nosqlite:
 //
 //	                       default (sqlite-mem)   nosqlite (pure-mem)
-//	BuildRequest10k        ~5.8–8.1 ms/op         ~4.1 ms/op
-//	                       ~30085 allocs/op       ~30078 allocs/op
+//	BuildRequest10k        ~1.1–1.4 ms/op         ~1.1–1.2 ms/op
+//	                       ~10 allocs/op          ~10 allocs/op
 //	ListItemsPage100       ~0.33–0.48 ms/op       ~1.96 ms/op
 //	                       ~4335 allocs/op        ~23 allocs/op
 //	SearchItemsLimit50     ~0.32–0.46 ms/op       ~0.005 ms/op
@@ -24,9 +24,10 @@
 //   - Time ceilings carry 4–6x headroom over the worst reference so the
 //     gate is stable across machines, OSes and loaded CI runners. They
 //     catch catastrophic regressions, not 10% wiggles.
-//   - Allocation caps (~2x reference) are machine-independent and catch
-//     algorithmic regressions precisely (accidental copies, lost
-//     batching, N+1 reads).
+//   - Allocation caps are machine-independent and catch algorithmic
+//     regressions precisely (accidental copies, lost batching, N+1
+//     reads). Entry-level caps leave headroom for small future additions
+//     while still failing any per-message allocation regression.
 //   - Plan 17's ">10% regression alarm" stays informational until
 //     multi-machine data exists; ceilings only ever decrease, and any
 //     tightening must cite new reference numbers here.
@@ -44,7 +45,9 @@ type Ceiling struct {
 // Baselines is the frozen gate table. Order matches TestFrozenBaseline.
 var Baselines = []Ceiling{
 	// 10k-item BuildRequest over a fully loaded projection (ctxeng).
-	{Name: "BuildRequest10k", MaxNsPerOp: 30_000_000, MaxAllocsPerOp: 60_000},
+	// Preallocated projections keep the reference at ~10 allocs/op; the cap
+	// still catches a return to per-message allocation.
+	{Name: "BuildRequest10k", MaxNsPerOp: 8_000_000, MaxAllocsPerOp: 200},
 	// Single page of 100 items after seq 0 (store). Sized for the slower
 	// pure-memory backend (~2ms); SQLite runs ~0.4ms.
 	{Name: "ListItemsPage100", MaxNsPerOp: 6_000_000, MaxAllocsPerOp: 9_000},

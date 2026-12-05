@@ -61,10 +61,72 @@ func NewApprovals() *Approvals {
 	}
 }
 
+// FindPendingID returns the newest pending approval of kind, if any. Used to
+// keep a threadless trust request stable across create/attach retries.
+// When projectID != "" it filters trust approvals to that project so one
+// workspace cannot reuse another's pending request.
+func (a *Approvals) FindPendingID(kind string) string {
+	return a.FindPendingIDFor(kind, "")
+}
+
+// FindPendingIDFor is FindPendingID with optional project isolation.
+func (a *Approvals) FindPendingIDFor(kind, projectID string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var newest *Approval
+	for _, ap := range a.items {
+		if ap.Kind != kind || ap.Status != "pending" {
+			continue
+		}
+		if projectID != "" && kind == "trust" {
+			pid, _ := ap.Request["project_id"].(string)
+			if pid == "" {
+				pid = "default"
+			}
+			if pid != projectID {
+				continue
+			}
+		}
+		if newest == nil || ap.CreatedAt >= newest.CreatedAt {
+			newest = ap
+		}
+	}
+	if newest == nil {
+		return ""
+	}
+	return newest.ID
+}
+
+// maxApprovals bounds the in-memory race table (Plan 01 S8 replay covers
+// persistence). Resolved entries evict oldest-first; pending never evicts.
+const maxApprovals = 2048
+const maxElicits = 512
+
+func evictResolved(items map[string]*Approval, keep int) {
+	for len(items) > keep {
+		var oldest string
+		var oldestAt int64
+		first := true
+		for id, ap := range items {
+			if ap.Status == "pending" {
+				continue
+			}
+			if first || ap.ResolvedAt < oldestAt {
+				oldest, oldestAt, first = id, ap.ResolvedAt, false
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(items, oldest)
+	}
+}
+
 // Request creates a pending approval and returns its ID.
 func (a *Approvals) Request(threadID, tool, kind string, req map[string]any) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	evictResolved(a.items, maxApprovals-1)
 	id := string(domain.NewID())
 	a.items[id] = &Approval{
 		ID: id, ThreadID: threadID, Tool: tool, Kind: kind,
@@ -140,14 +202,31 @@ func (a *Approvals) Get(id string) (Approval, bool) {
 func (a *Approvals) ElicitRequest(threadID string, schema map[string]any, prompt string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	for len(a.elicits) >= maxElicits {
+		var oldest string
+		var oldestAt int64
+		first := true
+		for id, e := range a.elicits {
+			if e.Status == "pending" {
+				continue
+			}
+			if first || e.ResolvedAt < oldestAt {
+				oldest, oldestAt, first = id, e.ResolvedAt, false
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		delete(a.elicits, oldest)
+	}
 	id := string(domain.NewID())
 	a.elicits[id] = &Elicit{
 		ID: id, ThreadID: threadID, Schema: schema, Prompt: prompt,
 		Status: "pending", CreatedAt: a.now(),
 	}
-	if a.OnPersist != nil {
-		snap := *a.items[id]
-		go a.OnPersist(snap)
+	if a.OnPersistElicit != nil {
+		snap := *a.elicits[id]
+		go a.OnPersistElicit(snap)
 	}
 	return id
 }

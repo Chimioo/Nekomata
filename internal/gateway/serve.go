@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,13 +63,9 @@ func (s *Server) ServeConn(ctx context.Context, connID string, fc FrameConn) err
 	return s.serveLoop(ctx, cs, fc)
 }
 
-func authExempt(method string) bool {
-	switch method {
-	case "initialize", "authenticate", "authenticate/challenge", "system/info", "device/pair", "mcp/oauthCallback":
-		return true
-	}
-	return false
-}
+// authExempt is the pre-authenticate allowlist from the shared method
+// contract (api/methods.go); keep the wrapper for readability at the gate.
+func authExempt(method string) bool { return api.IsAuthExempt(method) }
 
 func resultOrError(res any, rpcErr *api.RPCError) any {
 	if rpcErr != nil {
@@ -99,8 +96,12 @@ func responseFrame(id string, payload any) []byte {
 }
 
 // deliver routes a Core event to the attached connection.
+// Turn lifecycle, approval and thread membership events are global so a
+// single-connection UI can track every parallel session's working/approval
+// badge even when attached to a different thread. Per-thread content
+// (item/delta, snapshots) stays filtered by subscription.
 func (s *Server) deliver(connID, threadID, method string, params map[string]any) {
-	if threadID != "" && !s.IsSubscribed(connID, threadID) {
+	if threadID != "" && !s.IsSubscribed(connID, threadID) && !isGlobalEvent(method) {
 		return
 	}
 	s.mu.Lock()
@@ -125,20 +126,40 @@ func (s *Server) sendToConn(connID string, frame []byte, control bool) {
 }
 
 // PublishEvent broadcasts an event to every connection attached to threadID
-// (or all connections when threadID is empty). Used for approvals/elicitation.
+// (or all connections when threadID is empty). Turn lifecycle, approval and
+// thread membership events always fan out to every connection so parallel
+// sessions stay visible while the user views a different thread.
 func (s *Server) PublishEvent(threadID, method string, params map[string]any) {
 	s.metrics.RecordEvent(method)
-	s.mu.Lock()
-	conns := make([]string, 0, len(s.subs))
-	for cid, tid := range s.subs {
-		if threadID == "" || tid == threadID {
-			conns = append(conns, cid)
+	var conns []string
+	if threadID == "" || isGlobalEvent(method) {
+		s.conns.Range(func(k, _ any) bool {
+			if id, ok := k.(string); ok {
+				conns = append(conns, id)
+			}
+			return true
+		})
+	} else {
+		s.mu.Lock()
+		for cid, tid := range s.subs {
+			if tid == threadID {
+				conns = append(conns, cid)
+			}
 		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	for _, cid := range conns {
 		s.deliver(cid, threadID, method, params)
 	}
+}
+
+// isGlobalEvent reports lifecycle events that every connection must receive
+// regardless of its attached thread (multi-session parallel badges).
+func isGlobalEvent(method string) bool {
+	if strings.HasPrefix(method, "turn/") || strings.HasPrefix(method, "approval/") {
+		return true
+	}
+	return method == "thread/updated"
 }
 
 // Approvals exposes the gateway approval race for broker adapters.
@@ -201,13 +222,20 @@ func (s *Server) serveLoop(ctx context.Context, cs *connState, fc FrameConn) err
 		if req.Method == "" {
 			continue
 		}
-		if !s.local && s.RateLimit > 0 {
+		if s.RateLimit > 0 {
+			budget := s.RateLimit
+			if s.local {
+				// Loopback is same-machine trusted (Plan 14 §1) but not
+				// infinite: 10x the remote budget absorbs UI bursts while
+				// still bounding runaway loops.
+				budget *= 10
+			}
 			if time.Since(windowStart) > time.Minute {
 				windowStart = time.Now()
 				methodCount = 0
 			}
 			methodCount++
-			if methodCount > s.RateLimit {
+			if methodCount > budget {
 				cs.send(responseFrame(req.ID, api.NewError(api.CodeRateLimited, "rate limit exceeded", "rate_limited", true)), true, ctx)
 				continue
 			}

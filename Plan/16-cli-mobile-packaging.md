@@ -36,3 +36,11 @@ nekomata import --in FILE                                            # 导入为
 
 - NMP 协议版与二进制版解耦（`Hello{protocol_min/max}` 协商，见 01 §3.1；`system/info{bin_ver, protocol_ver, min_compatible, capabilities}`）；schema CI diff（more-than-additive 即 fail）；签名发布（cosign）；旧 UI+新 Core 未知 kind/event 忽略+折叠（见 01 §11）。
 
+## 5. 自包含分发（默认）与 headless Core
+
+- 默认产物是 **Core + UI 一体包**：`scripts/build-app.sh [windows|linux|macos|android]`。桌面端把 Core 作为 UI 子进程启动（随机 loopback 端口 + per-boot token + `--exit-on-stdin-close`，UI 退出/崩溃由 stdin EOF 收尾）；Android 端由 `CoreService` exec `jniLibs/libnekomata.so`，`MainActivity` 经 `app.nekomata/core` MethodChannel 回传 host/port/token，UI 自动连接。
+- 桌面 Core 以 Flutter asset 形式随包分发（`nekomata/assets/core/<os>/`，构建脚本 stage，不入库），启动时解压到 `~/.nekomata/runtime/core/` 并按长度分版本（可用 `NEKOMATA_SUPPORT_DIR` 改成便携目录）；也可用 `NEKOMATA_CORE_BIN` 指定外部 Core 供开发调试。
+- **headless Core**（无 UI）只由 `scripts/build.sh` 显式交叉编译，用于服务端/CLI；`scripts/build-android.sh` 只 stage Android Core ELF，不单独构成可分发应用。
+- iOS/web 不能拉起随包可执行文件，保持远程 Core 模式；启动页在无内置 Core 或启动失败时提供“连接远程 Core”入口。
+- 端口/令牌不落 argv：token 走环境变量，端口经 readiness 行/服务回传；远程模式保留原有 Noise/TLS/WS 能力。
+

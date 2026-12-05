@@ -7,6 +7,7 @@
 // `mcp/resource_list` + `mcp/resource_read` is injected by the caller so
 // this module stays pure and unit-testable.
 library;
+
 import 'nmp_client.dart';
 
 const int maxMentionChars = 4000;
@@ -105,13 +106,14 @@ Future<String?> resolveMention(NmpClientBase client, String token) async {
   }
   final ref = parseMentionRef(token);
   if (ref.uri != null || ref.server == null) return null;
-  final mine = resources.where((r) => r['server']?.toString() == ref.server).toList();
+  final mine = resources
+      .where((r) => r['server']?.toString() == ref.server)
+      .toList();
   if (mine.isEmpty) return null;
   if (ref.list) {
-    final lines = mine
-        .map((r) => '${r['name'] ?? r['uri']} — ${r['uri']}')
-        .toList()
-      ..sort();
+    final lines =
+        mine.map((r) => '${r['name'] ?? r['uri']} — ${r['uri']}').toList()
+          ..sort();
     return 'Resources on ${ref.server}:\n${lines.join('\n')}';
   }
   final name = ref.name;
@@ -127,12 +129,18 @@ Future<String?> resolveMention(NmpClientBase client, String token) async {
   return null;
 }
 
-Future<String?> _readMentionResource(NmpClientBase client, Map<String, dynamic> r) async {
+Future<String?> _readMentionResource(
+  NmpClientBase client,
+  Map<String, dynamic> r,
+) async {
   final server = r['server']?.toString() ?? '';
   final uri = r['uri']?.toString() ?? '';
   if (server.isEmpty || uri.isEmpty) return null;
   try {
-    final res = await client.request('mcp/resource_read', {'server': server, 'uri': uri});
+    final res = await client.request('mcp/resource_read', {
+      'server': server,
+      'uri': uri,
+    });
     return res['text']?.toString();
   } catch (_) {
     return null;

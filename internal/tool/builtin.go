@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"nekomata/internal/obs"
 )
 
 type Annotations struct {
@@ -36,6 +37,41 @@ type Spec struct {
 
 type Resolver interface {
 	Resolve(p string) (string, error)
+}
+
+// WriteResolver is implemented by workspace sessions to reject writes under
+// read-only roots (skill roots). doWrite/doEdit prefer it when available.
+type WriteResolver interface {
+	ResolveForWrite(p string) (string, error)
+}
+
+// ContextResolver is optionally implemented by workspace managers to route
+// each tool call through the calling turn's workspace (opencode worktree
+// analogue). When present it wins over Resolve.
+type ContextResolver interface {
+	ResolveContext(ctx context.Context, p string) (string, error)
+}
+
+// ContextWriteResolver is the write counterpart of ContextResolver.
+type ContextWriteResolver interface {
+	ResolveForWriteContext(ctx context.Context, p string) (string, error)
+}
+
+func resolvePath(ctx context.Context, r Resolver, p string) (string, error) {
+	if cr, ok := r.(ContextResolver); ok {
+		return cr.ResolveContext(ctx, p)
+	}
+	return r.Resolve(p)
+}
+
+func resolveWrite(ctx context.Context, r Resolver, p string) (string, error) {
+	if cwr, ok := r.(ContextWriteResolver); ok {
+		return cwr.ResolveForWriteContext(ctx, p)
+	}
+	if wr, ok := r.(WriteResolver); ok {
+		return wr.ResolveForWrite(p)
+	}
+	return r.Resolve(p)
 }
 
 // ShellRunner executes a command in the sandboxed executor (see Plan 14 §5).
@@ -207,15 +243,15 @@ func runBuiltin(ctx context.Context, r Resolver, o BuiltinOptions, c Call) (Resu
 	text, errText, blobs := "", "", []string(nil)
 	switch c.Name {
 	case "read":
-		text, errText = doRead(r, a, o)
+		text, errText = doRead(ctx, r, a, o)
 	case "write":
-		text, errText = doWrite(r, a)
+		text, errText = doWrite(ctx, r, a)
 	case "edit":
-		text, errText = doEdit(r, a)
+		text, errText = doEdit(ctx, r, a)
 	case "grep":
 		text, errText = doGrep(ctx, r, a)
 	case "glob":
-		text, errText = doGlob(r, a)
+		text, errText = doGlob(ctx, r, a)
 	case "shell":
 		text, errText = doShell(ctx, r, a, o)
 	case "web_fetch":
@@ -304,12 +340,12 @@ func writeLocalBlob(s string) error {
 	return os.WriteFile(filepath.Join(dir, shaHex(s)), []byte(s), 0600)
 }
 
-func doRead(r Resolver, a map[string]any, o BuiltinOptions) (string, string) {
+func doRead(ctx context.Context, r Resolver, a map[string]any, o BuiltinOptions) (string, string) {
 	p := str(a, "path")
 	if p == "" {
 		return "", "path required"
 	}
-	real, err := r.Resolve(p)
+	real, err := resolvePath(ctx, r, p)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -367,9 +403,35 @@ func doRead(r Resolver, a map[string]any, o BuiltinOptions) (string, string) {
 		return "", err.Error()
 	}
 	if int64(len(b)) > max {
-		return string(b[:max]) + "\n...[file truncated]", ""
+		s := string(b[:max])
+		if off, lim := int(num(a, "offset")), int(num(a, "limit")); off > 0 || lim > 0 {
+			return sliceLines(s, off, lim) + "\n...[file truncated]", ""
+		}
+		return s + "\n...[file truncated]", ""
 	}
-	return string(b), ""
+	s := string(b)
+	if off, lim := int(num(a, "offset")), int(num(a, "limit")); off > 0 || lim > 0 {
+		return sliceLines(s, off, lim), ""
+	}
+	return s, ""
+}
+
+func sliceLines(s string, offset, limit int) string {
+	lines := strings.Split(s, "\n")
+	start := 0
+	if offset > 1 {
+		start = offset - 1
+	} else if offset == 1 {
+		start = 0
+	}
+	if start >= len(lines) {
+		return ""
+	}
+	end := len(lines)
+	if limit > 0 && start+limit < end {
+		end = start + limit
+	}
+	return strings.Join(lines[start:end], "\n")
 }
 
 func isBinary(b []byte) bool {
@@ -389,12 +451,12 @@ func detectMime(b []byte) string {
 	return strings.Split(ct, ";")[0]
 }
 
-func doWrite(r Resolver, a map[string]any) (string, string) {
+func doWrite(ctx context.Context, r Resolver, a map[string]any) (string, string) {
 	p := str(a, "path")
 	if p == "" {
 		return "", "path required"
 	}
-	real, err := r.Resolve(p)
+	real, err := resolveWrite(ctx, r, p)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -410,13 +472,13 @@ func doWrite(r Resolver, a map[string]any) (string, string) {
 	return "wrote " + real, ""
 }
 
-func doEdit(r Resolver, a map[string]any) (string, string) {
+func doEdit(ctx context.Context, r Resolver, a map[string]any) (string, string) {
 	p := str(a, "path")
 	oldS := str(a, "oldString")
 	if p == "" || oldS == "" {
 		return "", "path and oldString required"
 	}
-	real, err := r.Resolve(p)
+	real, err := resolveWrite(ctx, r, p)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -446,14 +508,7 @@ func doEdit(r Resolver, a map[string]any) (string, string) {
 	if truth(a, "replaceAll") {
 		cnt = n
 	}
-	return fmt.Sprintf("edited %s (%d replacement%s)\n--- old\n+++ new\n-%s\n+%s", real, cnt, plural(cnt), truncLine(oldS), truncLine(str(a, "newString"))), ""
-}
-
-func truncLine(s string) string {
-	if len(s) > 500 {
-		return s[:500] + "..."
-	}
-	return s
+	return fmt.Sprintf("edited %s (%d replacement%s)", real, cnt, plural(cnt)), ""
 }
 
 func plural(n int) string {
@@ -504,7 +559,7 @@ func doGrep(ctx context.Context, r Resolver, a map[string]any) (string, string) 
 	if rootArg == "" {
 		rootArg = "."
 	}
-	real, err := r.Resolve(rootArg)
+	real, err := resolvePath(ctx, r, rootArg)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -587,7 +642,7 @@ func relOrAbs(root, p string) string {
 	return p
 }
 
-func doGlob(r Resolver, a map[string]any) (string, string) {
+func doGlob(ctx context.Context, r Resolver, a map[string]any) (string, string) {
 	pat := str(a, "pattern")
 	if pat == "" {
 		return "", "pattern required"
@@ -596,7 +651,7 @@ func doGlob(r Resolver, a map[string]any) (string, string) {
 	if root == "" {
 		root = "."
 	}
-	real, err := r.Resolve(root)
+	real, err := resolvePath(ctx, r, root)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -673,11 +728,15 @@ func doShell(ctx context.Context, r Resolver, a map[string]any, o BuiltinOptions
 	}
 	cwd := str(a, "cwd")
 	if cwd != "" {
-		real, err := r.Resolve(cwd)
+		real, err := resolvePath(ctx, r, cwd)
 		if err != nil {
 			return "", err.Error()
 		}
 		cwd = real
+	} else if r != nil {
+		if real, err := resolvePath(ctx, r, "."); err == nil {
+			cwd = real
+		}
 	}
 	timeout := time.Duration(num(a, "timeout")) * time.Second
 	stdout, stderr, code, err := o.Runner.Run(ctx, cmd, cwd, stringList(a["env"]), timeout)
@@ -701,7 +760,7 @@ func doWebFetch(ctx context.Context, a map[string]any, o BuiltinOptions) (string
 		return "", "invalid url"
 	}
 	if !o.AllowPrivateNetwork {
-		if err := checkPublicHost(ctx, u.Hostname()); err != nil {
+		if err := obs.CheckOutboundHost(ctx, u.Hostname(), false); err != nil {
 			return "", err.Error()
 		}
 	}
@@ -709,9 +768,9 @@ func doWebFetch(ctx context.Context, a map[string]any, o BuiltinOptions) (string
 	if max <= 0 || max > 512*1024 {
 		max = 512 * 1024
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := obs.NewSSRFClient(20*time.Second, o.AllowPrivateNetwork)
 	if o.HTTP != nil {
-		if hc, ok := o.HTTP.(*http.Client); ok {
+		if hc, ok := o.HTTP.(*http.Client); ok && o.AllowPrivateNetwork {
 			client = hc
 		}
 	}
@@ -720,7 +779,7 @@ func doWebFetch(ctx context.Context, a map[string]any, o BuiltinOptions) (string
 			return fmt.Errorf("too many redirects")
 		}
 		if !o.AllowPrivateNetwork {
-			if err := checkPublicHost(req.Context(), req.URL.Hostname()); err != nil {
+			if err := obs.CheckOutboundHost(req.Context(), req.URL.Hostname(), false); err != nil {
 				return err
 			}
 		}
@@ -754,16 +813,7 @@ func doWebFetch(ctx context.Context, a map[string]any, o BuiltinOptions) (string
 }
 
 func checkPublicHost(ctx context.Context, host string) error {
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return fmt.Errorf("resolve %s: %w", host, err)
-	}
-	for _, ip := range ips {
-		if ip.IP.IsLoopback() || ip.IP.IsPrivate() || ip.IP.IsLinkLocalUnicast() || ip.IP.IsUnspecified() {
-			return fmt.Errorf("private network address denied (SSRF protection)")
-		}
-	}
-	return nil
+	return obs.CheckOutboundHost(ctx, host, false)
 }
 
 var (

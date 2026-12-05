@@ -4,8 +4,12 @@ import 'package:nekomata/mentions.dart';
 void main() {
   group('extractMentions', () {
     test('finds mentions in order, deduped', () {
-      expect(extractMentions('look at @ui://guide and @file:///n.md please @ui://guide'),
-          ['ui://guide', 'file:///n.md']);
+      expect(
+        extractMentions(
+          'look at @ui://guide and @file:///n.md please @ui://guide',
+        ),
+        ['ui://guide', 'file:///n.md'],
+      );
     });
 
     test('ignores email-like tokens', () {
@@ -14,7 +18,10 @@ void main() {
     });
 
     test('strips trailing sentence punctuation', () {
-      expect(extractMentions('see @ui://guide, then @file:///n.md.'), ['ui://guide', 'file:///n.md']);
+      expect(extractMentions('see @ui://guide, then @file:///n.md.'), [
+        'ui://guide',
+        'file:///n.md',
+      ]);
       expect(extractMentions('(@ui://a)'), ['ui://a']);
     });
 

@@ -1,13 +1,23 @@
 .gomodcache/
 .gocache/
 .gopath/
+.pubcache/
+.nekomata/
+.tool_selftest.txt
+*.test.exe
 nekomata/build/
 
 # Nekomata local artifacts
 .tmp/
 dist/
 nekomata/android/app/src/main/jniLibs/*/libnekomata.so
+nekomata/assets/core/*/nekomata_core
+nekomata/assets/core/*/nekomata_core.exe
 /nekomata.exe
+/nekomata.exe~
+*~
+*.bak
+nekomata/_*.png
 /cmd/nekomata/nekomata
 /cmd/nekomata/nekomata.exe
 # Root Go binary (without extension) — must not ignore nekomata/ Flutter dir

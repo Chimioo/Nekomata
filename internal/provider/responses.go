@@ -12,24 +12,30 @@ import (
 
 // OpenAIResponses is the /v1/responses SSE adapter (Plan 08 §1).
 type OpenAIResponses struct {
-	BaseURL   string
-	APIKey    string
-	Model     string
-	Headers   map[string]string
-	Query     map[string]string
-	BodyMerge map[string]any
-	BodyOps   []BodyOp
-	Doer      HTTPDoer
-	Caps      ModelCaps
-	HasCaps   bool
-	MaxOutput int
+	BaseURL                string
+	FullURL                bool
+	APIKey                 string
+	Model                  string
+	Headers                map[string]string
+	Query                  map[string]string
+	BodyMerge              map[string]any
+	BodyOps                []BodyOp
+	Doer                   HTTPDoer
+	Caps                   ModelCaps
+	HasCaps                bool
+	PerModel               map[string]ModelCaps
+	PerModelReasoningLevel map[string]string
+	MaxOutput              int
+	AllowPrivateNetwork    bool
 }
 
 func NewOpenAIResponses(cfg Config) *OpenAIResponses {
 	r := &OpenAIResponses{
-		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: cfg.Model,
+		BaseURL: cfg.BaseURL, FullURL: cfg.FullURL, APIKey: cfg.APIKey, Model: cfg.Model,
 		Headers: cfg.Headers, Query: cfg.Query, BodyMerge: cfg.BodyMerge, BodyOps: cfg.BodyOps,
-		Caps: cfg.Caps, HasCaps: cfg.HasCaps, MaxOutput: cfg.MaxOutput,
+		Caps: cfg.Caps, HasCaps: cfg.HasCaps, PerModel: cfg.PerModel,
+		PerModelReasoningLevel: cfg.PerModelReasoningLevel, MaxOutput: cfg.MaxOutput,
+		AllowPrivateNetwork: cfg.AllowPrivateNetwork,
 	}
 	if r.BaseURL == "" {
 		r.BaseURL = "https://api.openai.com/v1"
@@ -39,19 +45,53 @@ func NewOpenAIResponses(cfg Config) *OpenAIResponses {
 
 func (r *OpenAIResponses) Family() string { return "openai" }
 
-func (r *OpenAIResponses) Capabilities(model string) ModelCaps {
-	if r.HasCaps {
-		return r.Caps
+func (r *OpenAIResponses) endpoint() string {
+	if r.FullURL {
+		return r.BaseURL
 	}
-	return ModelCaps{Context: 128000, MaxOutput: 8192, Vision: true, ToolUse: true, Reasoning: true, Cache: true}
+	return strings.TrimSuffix(r.BaseURL, "/") + "/responses"
+}
+
+func (r *OpenAIResponses) Capabilities(model string) ModelCaps {
+	return Config{Caps: r.Caps, HasCaps: r.HasCaps, PerModel: r.PerModel}.CapsFor(
+		model, ModelCaps{Context: 128000, MaxOutput: 8192, Vision: true, ToolUse: true, Reasoning: true, Cache: true})
 }
 
 func (r *OpenAIResponses) toRequest(req ModelRequest) map[string]any {
+	model := requestModel(req.Model, r.Model)
+	effort := NormalizeReasoningEffort(req.ReasoningEffort)
+	if effort == "" {
+		effort = DefaultReasoningFor(r.PerModelReasoningLevel, model)
+	}
 	maxOut := r.MaxOutput
+	if maxOut <= 0 {
+		maxOut = r.Capabilities(model).MaxOutput
+	}
 	if maxOut <= 0 {
 		maxOut = 4096
 	}
-	body := map[string]any{"model": r.Model, "stream": true, "max_output_tokens": maxOut}
+	if effort != "" && effort != "off" {
+		minThinkingOut := 8192
+		if effort == "high" || effort == "max" {
+			minThinkingOut = 16384
+		}
+		if maxOut < minThinkingOut {
+			maxOut = minThinkingOut
+		}
+	}
+	body := map[string]any{"model": model, "stream": true, "max_output_tokens": maxOut}
+	if effort != "" && effort != "off" {
+		mapped := effort
+		if mapped == "max" {
+			mapped = "high"
+		}
+		// Always request summary:"auto" so OpenAI Responses streams visible
+		// chain-of-thought summaries via response.reasoning_summary_text.delta.
+		body["reasoning"] = map[string]any{
+			"effort":  mapped,
+			"summary": "auto",
+		}
+	}
 	if req.System != "" {
 		body["instructions"] = req.System
 	}
@@ -99,13 +139,21 @@ func (r *OpenAIResponses) toRequest(req ModelRequest) map[string]any {
 }
 
 func (r *OpenAIResponses) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEvent, error) {
+	if r.Doer == nil {
+		if err := guardEndpointWith(ctx, r.endpoint(), r.AllowPrivateNetwork); err != nil {
+			ch := make(chan StreamEvent, 1)
+			ch <- StreamEvent{Kind: "error", Err: &ProviderErr{Kind: "network", Message: err.Error()}}
+			close(ch)
+			return ch, nil
+		}
+	}
 	payload := r.toRequest(req)
 	if len(r.BodyMerge) > 0 {
 		payload = MergeBody(payload, r.BodyMerge)
 	}
 	payload = ApplyOps(payload, r.BodyOps)
 	raw, _ := json.Marshal(payload)
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", strings.TrimSuffix(r.BaseURL, "/")+"/responses", bytes.NewReader(raw))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", r.endpoint(), bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +163,14 @@ func (r *OpenAIResponses) Stream(ctx context.Context, req ModelRequest) (<-chan 
 	}
 	if r.APIKey != "" && httpReq.Header.Get("Authorization") == "" {
 		httpReq.Header.Set("Authorization", "Bearer "+r.APIKey)
+	}
+	// Relay routing: gateways such as the OpenCode Go relay require a stable
+	// per-conversation session header. Explicit config headers win; otherwise
+	// fall back to the ctxeng session id (the thread id).
+	if httpReq.Header.Get("x-opencode-session") == "" {
+		if sid, _ := req.Meta["session_id"].(string); sid != "" {
+			httpReq.Header.Set("x-opencode-session", sid)
+		}
 	}
 	if len(r.Query) > 0 {
 		q := httpReq.URL.Query()
@@ -143,6 +199,7 @@ func (r *OpenAIResponses) Stream(ctx context.Context, req ModelRequest) (<-chan 
 		seq := int64(0)
 		args := map[string]*strings.Builder{}
 		var usage *Usage
+		hadReasoningPart := false
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 1024*1024), 4*1024*1024)
 		for sc.Scan() {
@@ -190,7 +247,14 @@ func (r *OpenAIResponses) Stream(ctx context.Context, req ModelRequest) (<-chan 
 			case "response.output_text.delta":
 				seq++
 				ch <- StreamEvent{Kind: "text_delta", SeqInTurn: seq, Text: ev.Delta}
+			case "response.reasoning_summary_part.added":
+				if hadReasoningPart {
+					seq++
+					ch <- StreamEvent{Kind: "reasoning_delta", SeqInTurn: seq, Reasoning: "\n\n"}
+				}
+				hadReasoningPart = true
 			case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+				hadReasoningPart = true
 				seq++
 				ch <- StreamEvent{Kind: "reasoning_delta", SeqInTurn: seq, Reasoning: ev.Delta}
 			case "response.function_call_arguments.delta":

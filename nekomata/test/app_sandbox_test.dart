@@ -3,13 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nekomata/app_sandbox.dart';
 
 Map<String, dynamic> validEvent() => {
-      'server': 'docs',
-      'uri': 'ui://guide',
-      'mime': 'text/html',
-      'sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      'size': 1234,
-      'csp': "default-src 'none'",
-    };
+  'server': 'docs',
+  'uri': 'ui://guide',
+  'mime': 'text/html',
+  'sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  'size': 1234,
+  'csp': "default-src 'none'",
+};
 
 void main() {
   group('validateAppAdvert', () {
@@ -36,9 +36,17 @@ void main() {
       bad.remove('mime-params');
       for (final entry in bad.entries) {
         expect(validateAppAdvert(entry.value).ok, isFalse, reason: entry.key);
-        expect(validateAppAdvert(entry.value).reasons, isNotEmpty, reason: entry.key);
+        expect(
+          validateAppAdvert(entry.value).reasons,
+          isNotEmpty,
+          reason: entry.key,
+        );
       }
-      expect(validateAppAdvert({...validEvent(), 'mime': 'TEXT/HTML; charset=utf-8'}).ok, isTrue);
+      expect(
+        validateAppAdvert({...validEvent(), 'mime': 'TEXT/HTML; charset=utf-8'})
+            .ok,
+        isTrue,
+      );
     });
 
     test('advertFromEvent round-trips valid, null on invalid', () {
@@ -58,9 +66,15 @@ void main() {
   });
 
   group('cards', () {
-    testWidgets('valid card shows metadata, no payload execution', (tester) async {
+    testWidgets('valid card shows metadata, no payload execution', (
+      tester,
+    ) async {
       final a = advertFromEvent(validEvent())!;
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: McpAppCard(app: a))));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: McpAppCard(app: a)),
+        ),
+      );
       expect(find.textContaining('ui://guide'), findsOneWidget);
       expect(find.textContaining('docs'), findsOneWidget);
       // The HTML body itself is never part of the card.
@@ -68,9 +82,16 @@ void main() {
     });
 
     testWidgets('warning card lists reasons', (tester) async {
-      await tester.pumpWidget(const MaterialApp(
-        home: Scaffold(body: AppWarningCard(reasons: ['mime must be text/html'], rawUri: 'https://x/')),
-      ));
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: AppWarningCard(
+              reasons: ['mime must be text/html'],
+              rawUri: 'https://x/',
+            ),
+          ),
+        ),
+      );
       expect(find.text('Blocked app resource'), findsOneWidget);
       await tester.tap(find.text('Blocked app resource'));
       await tester.pumpAndSettle();

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import java.io.File
 import java.net.ServerSocket
 import java.util.UUID
@@ -54,14 +55,24 @@ class CoreService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val wantPort = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
         if (core == null) {
-            port = if (wantPort > 0) wantPort else pickPort()
+            // Prefer the intent (normal UI start), then the endpoint already
+            // published by MainActivity/currentPort, then a fresh one.
+            port = if (wantPort > 0) wantPort
+                   else if (currentPort > 0) currentPort
+                   else pickPort()
             // Per-boot token, also visible to the UI via the start Intent.
             bootstrapToken = intent?.getStringExtra(EXTRA_BOOTSTRAP_TOKEN)
-                ?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                ?.takeIf { it.isNotBlank() }
+                ?: currentToken.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
             val ok = startCore(port, bootstrapToken)
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             mgr.notify(NOTIF_ID, buildNotification(if (ok) "Core 127.0.0.1:$port" else "Core failed to start"))
-            if (!ok) stopSelf()
+            if (!ok) {
+                currentPort = 0
+                currentToken = ""
+                stopSelf()
+            }
         }
         // Kill → restart recovers via attach; keep the service alive.
         return START_STICKY
@@ -73,6 +84,8 @@ class CoreService : Service() {
         } catch (_: Exception) {
         }
         core = null
+        currentPort = 0
+        currentToken = ""
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -103,9 +116,34 @@ class CoreService : Service() {
             pb.environment()["NEKOMATA_BOOTSTRAP_TOKEN"] = token
             pb.directory(projectDir())
             pb.redirectErrorStream(true)
-            core = pb.start()
+            val process = pb.start()
+            core = process
+            currentPort = port
+            currentToken = token
+            // Drain the merged stdout/stderr: the Core logs readiness and tool
+            // activity, and an unread pipe would eventually block it.
+            Thread {
+                try {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { Log.i(TAG, it) }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    if (core === process) {
+                        core = null
+                        currentPort = 0
+                        currentToken = ""
+                        Log.i(TAG, "Core process exited")
+                    }
+                }
+            }.apply {
+                name = "nekomata-core-log"
+                isDaemon = true
+                start()
+            }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "startCore failed", e)
             core = null
             false
         }
@@ -150,6 +188,17 @@ class CoreService : Service() {
          * this extra from the start Intent and presents it at `initialize`;
          * the service passes the same value to the Core via environment. */
         const val EXTRA_BOOTSTRAP_TOKEN = "nekomata_bootstrap_token"
+
+        /** Current endpoint, shared with MainActivity so a second
+         * `start` from Dart reuses the running process instead of minting a
+         * port/token the Core never saw. */
+        @Volatile
+        var currentPort: Int = 0
+
+        @Volatile
+        var currentToken: String = ""
+
+        private const val TAG = "NekomataCore"
         private const val CHANNEL_ID = "nekomata-core"
         private const val NOTIF_ID = 1701
     }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	nex "nekomata/internal/exec"
+	"nekomata/internal/obs"
 )
 
 // Hook is one configured handler (Plan 11 S4).
@@ -73,7 +77,9 @@ type Engine struct {
 	Workdir string
 }
 
-func NewEngine() *Engine { return &Engine{HTTP: &http.Client{Timeout: 15 * time.Second}} }
+func NewEngine() *Engine {
+	return &Engine{HTTP: obs.NewSSRFClient(15*time.Second, true)}
+}
 
 func (e *Engine) Register(h Hook) {
 	if h.Timeout <= 0 {
@@ -92,11 +98,8 @@ func (e *Engine) matching(event string, payload map[string]any) []Hook {
 	defer e.mu.Unlock()
 	var out []Hook
 	for _, h := range e.hooks {
-		if !h.Enabled && h.Name != "" {
-			// Enabled defaults true when registered via config; explicit false skips.
-			if explicitlyDisabled(h) {
-				continue
-			}
+		if !h.Enabled {
+			continue
 		}
 		if h.Event != event {
 			continue
@@ -108,8 +111,6 @@ func (e *Engine) matching(event string, payload map[string]any) []Hook {
 	}
 	return out
 }
-
-func explicitlyDisabled(h Hook) bool { return false }
 
 // Run executes matching hooks: command/http concurrently (cap 8),
 // updated_input applied serially in scope order global->project->session.
@@ -296,6 +297,7 @@ func (e *Engine) execCommand(ctx context.Context, h Hook, event string, payload 
 		return rep, fmt.Errorf("empty command")
 	}
 	cmd := exec.CommandContext(cctx, parts[0], parts[1:]...)
+	nex.HideWindow(cmd)
 	if e.Workdir != "" {
 		cmd.Dir = e.Workdir
 	}
@@ -338,6 +340,15 @@ func (e *Engine) execCommand(ctx context.Context, h Hook, event string, payload 
 
 func (e *Engine) execHTTP(ctx context.Context, h Hook, event string, payload map[string]any) (Decision, int, error) {
 	body, _ := json.Marshal(map[string]any{"event": event, "payload": payload})
+	u, err := url.Parse(h.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return Decision{}, 0, fmt.Errorf("hook %s bad url", h.Name)
+	}
+	// User-configured hooks may target local sidecars (loopback allowed) but
+	// never LAN/cloud-metadata (SSRF protection).
+	if err := obs.CheckOutboundHost(ctx, u.Hostname(), true); err != nil {
+		return Decision{}, 0, fmt.Errorf("hook %s blocked: %v", h.Name, err)
+	}
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "POST", h.URL, bytes.NewReader(body))

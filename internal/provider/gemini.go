@@ -13,24 +13,30 @@ import (
 
 // Gemini is the Google Generative Language streamGenerateContent adapter.
 type Gemini struct {
-	BaseURL   string
-	APIKey    string
-	Model     string
-	Headers   map[string]string
-	Query     map[string]string
-	BodyMerge map[string]any
-	BodyOps   []BodyOp
-	Doer      HTTPDoer
-	Caps      ModelCaps
-	HasCaps   bool
-	MaxOutput int
+	BaseURL                string
+	FullURL                bool
+	APIKey                 string
+	Model                  string
+	Headers                map[string]string
+	Query                  map[string]string
+	BodyMerge              map[string]any
+	BodyOps                []BodyOp
+	Doer                   HTTPDoer
+	Caps                   ModelCaps
+	HasCaps                bool
+	PerModel               map[string]ModelCaps
+	PerModelReasoningLevel map[string]string
+	MaxOutput              int
+	AllowPrivateNetwork    bool
 }
 
 func NewGemini(cfg Config) *Gemini {
 	g := &Gemini{
-		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: cfg.Model,
+		BaseURL: cfg.BaseURL, FullURL: cfg.FullURL, APIKey: cfg.APIKey, Model: cfg.Model,
 		Headers: cfg.Headers, Query: cfg.Query, BodyMerge: cfg.BodyMerge, BodyOps: cfg.BodyOps,
-		Caps: cfg.Caps, HasCaps: cfg.HasCaps, MaxOutput: cfg.MaxOutput,
+		Caps: cfg.Caps, HasCaps: cfg.HasCaps, PerModel: cfg.PerModel,
+		PerModelReasoningLevel: cfg.PerModelReasoningLevel, MaxOutput: cfg.MaxOutput,
+		AllowPrivateNetwork: cfg.AllowPrivateNetwork,
 	}
 	if g.BaseURL == "" {
 		g.BaseURL = "https://generativelanguage.googleapis.com/v1beta"
@@ -41,10 +47,8 @@ func NewGemini(cfg Config) *Gemini {
 func (g *Gemini) Family() string { return "gemini" }
 
 func (g *Gemini) Capabilities(model string) ModelCaps {
-	if g.HasCaps {
-		return g.Caps
-	}
-	return ModelCaps{Context: 1000000, MaxOutput: 8192, Vision: true, ToolUse: true, Reasoning: true, Cache: true}
+	return Config{Caps: g.Caps, HasCaps: g.HasCaps, PerModel: g.PerModel}.CapsFor(
+		model, ModelCaps{Context: 1000000, MaxOutput: 8192, Vision: true, ToolUse: true, Reasoning: true, Cache: true})
 }
 
 func (g *Gemini) toRequest(req ModelRequest) map[string]any {
@@ -98,20 +102,85 @@ func (g *Gemini) toRequest(req ModelRequest) map[string]any {
 		}
 		body["tools"] = []map[string]any{{"functionDeclarations": decls}}
 	}
+	genCfg := map[string]any{}
 	if g.MaxOutput > 0 {
-		body["generationConfig"] = map[string]any{"maxOutputTokens": g.MaxOutput}
+		genCfg["maxOutputTokens"] = g.MaxOutput
+	}
+	model := requestModel(req.Model, g.Model)
+	effort := NormalizeReasoningEffort(req.ReasoningEffort)
+	if effort == "" {
+		effort = DefaultReasoningFor(g.PerModelReasoningLevel, model)
+	}
+	if effort == "off" {
+		if usesGeminiThinkingLevel(model) {
+			genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": "MINIMAL"}
+		} else {
+			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+		}
+	} else if effort != "" {
+		tc := map[string]any{"includeThoughts": true}
+		if usesGeminiThinkingLevel(model) {
+			switch effort {
+			case "low":
+				tc["thinkingLevel"] = "LOW"
+			case "medium":
+				tc["thinkingLevel"] = "MEDIUM"
+			default:
+				tc["thinkingLevel"] = "HIGH"
+			}
+		} else {
+			switch effort {
+			case "low":
+				tc["thinkingBudget"] = 2048
+			case "medium":
+				tc["thinkingBudget"] = 8192
+			case "high":
+				tc["thinkingBudget"] = 24576
+			case "max":
+				tc["thinkingBudget"] = 32768
+			}
+		}
+		genCfg["thinkingConfig"] = tc
+	}
+	if len(genCfg) > 0 {
+		body["generationConfig"] = genCfg
 	}
 	return body
 }
 
+// usesGeminiThinkingLevel reports whether a Gemini model uses discrete
+// thinkingLevel (Gemini 3/4+, Gemma 4) rather than token thinkingBudget (2.5).
+func usesGeminiThinkingLevel(model string) bool {
+	id := strings.ToLower(model)
+	return strings.Contains(id, "gemini-3") ||
+		strings.Contains(id, "gemini-4") ||
+		id == "gemini-flash-latest" ||
+		id == "gemini-flash-lite-latest" ||
+		strings.Contains(id, "gemma-4") ||
+		strings.Contains(id, "gemma4")
+}
+
 func (g *Gemini) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEvent, error) {
+	if g.Doer == nil {
+		if err := guardEndpointWith(ctx, g.BaseURL, g.AllowPrivateNetwork); err != nil {
+			ch := make(chan StreamEvent, 1)
+			ch <- StreamEvent{Kind: "error", Err: &ProviderErr{Kind: "network", Message: err.Error()}}
+			close(ch)
+			return ch, nil
+		}
+	}
 	payload := g.toRequest(req)
 	if len(g.BodyMerge) > 0 {
 		payload = MergeBody(payload, g.BodyMerge)
 	}
 	payload = ApplyOps(payload, g.BodyOps)
 	raw, _ := json.Marshal(payload)
-	url := strings.TrimSuffix(g.BaseURL, "/") + "/models/" + g.Model + ":streamGenerateContent?alt=sse"
+	url := ""
+	if g.FullURL {
+		url = g.BaseURL
+	} else {
+		url = strings.TrimSuffix(g.BaseURL, "/") + "/models/" + requestModel(req.Model, g.Model) + ":streamGenerateContent?alt=sse"
+	}
 	if g.APIKey != "" {
 		url += "&key=" + g.APIKey
 	}
@@ -165,8 +234,10 @@ func (g *Gemini) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEve
 				Candidates []struct {
 					Content struct {
 						Parts []struct {
-							Text         string `json:"text"`
-							FunctionCall *struct {
+							Text             string `json:"text"`
+							Thought          bool   `json:"thought"`
+							ThoughtSignature string `json:"thoughtSignature"`
+							FunctionCall     *struct {
 								Name string          `json:"name"`
 								Args json.RawMessage `json:"args"`
 							} `json:"functionCall"`
@@ -200,7 +271,15 @@ func (g *Gemini) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEve
 			}
 			for _, cand := range chunk.Candidates {
 				for _, part := range cand.Content.Parts {
-					if part.Text != "" {
+					if part.Thought {
+						if part.Text != "" {
+							seq++
+							ch <- StreamEvent{Kind: "reasoning_delta", SeqInTurn: seq, Reasoning: part.Text, Signature: part.ThoughtSignature}
+						} else if part.ThoughtSignature != "" {
+							seq++
+							ch <- StreamEvent{Kind: "reasoning_signature", SeqInTurn: seq, Signature: part.ThoughtSignature}
+						}
+					} else if part.Text != "" {
 						seq++
 						ch <- StreamEvent{Kind: "text_delta", SeqInTurn: seq, Text: part.Text}
 					}

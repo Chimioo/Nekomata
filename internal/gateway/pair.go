@@ -6,21 +6,24 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Device is one registered endpoint (Plan 14 S2, 01 S3.2).
 type Device struct {
-	ID        string // device_id = base64url(ed25519 pubkey)
-	Name      string
-	PubKey    []byte
-	Scopes    []string
-	CreatedAt int64
-	LastSeen  int64
-	Revoked   bool
+	ID          string   `json:"id"` // device_id = base64url(ed25519 pubkey)
+	Name        string   `json:"name"`
+	PubKey      []byte   `json:"-"`
+	Fingerprint string   `json:"fingerprint"` // hex(sha256(pubkey)), shown for out-of-band verification
+	Scopes      []string `json:"scopes"`
+	CreatedAt   int64    `json:"created_at"`
+	LastSeen    int64    `json:"last_seen"`
+	Revoked     bool     `json:"revoked"`
 }
 
 // PairCode is a single-use 5-minute pairing secret (QR payload carrier).
@@ -41,7 +44,6 @@ type QRInfo struct {
 }
 
 // PairManager owns codes, nonces and the device registry.
-// Persistence to devices table lands with the sqlite backend (M2).
 type PairManager struct {
 	mu        sync.Mutex
 	coreID    string
@@ -51,6 +53,11 @@ type PairManager struct {
 	nonces    map[string]int64 // nonce b64 -> expiry
 	devices   map[string]*Device
 	now       func() time.Time
+	// Persistence hooks keep the gateway dependency-clean (Plan 00 S2: no
+	// internal/store import). Serve wires them to the sqlite/memory store;
+	// memory-only operation remains valid when nil.
+	OnPersistDevice func(d Device)
+	OnRevokeDevice  func(id string)
 }
 
 func NewPairManager(coreID string) (*PairManager, error) {
@@ -87,21 +94,31 @@ func (p *PairManager) Mint(addrs []string) (QRInfo, error) {
 // Confirm redeems a code (single-use, expiry + replay rejected, audited by caller).
 func (p *PairManager) Confirm(code, name string, pubkey []byte, scopes []string) (*Device, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	c, ok := p.codes[code]
 	if !ok || c.Used || p.now().UnixMilli() > c.ExpiresAt {
+		p.mu.Unlock()
 		return nil, fmt.Errorf("bad or expired pair code")
 	}
 	if len(pubkey) != ed25519.PublicKeySize {
+		p.mu.Unlock()
 		return nil, fmt.Errorf("bad pubkey length")
 	}
 	c.Used = true
 	id := base64.RawURLEncoding.EncodeToString(pubkey)
 	fp := sha256.Sum256(pubkey)
-	_ = fp
-	d := &Device{ID: id, Name: name, PubKey: append([]byte(nil), pubkey...), Scopes: scopes,
-		CreatedAt: p.now().UnixMilli(), LastSeen: p.now().UnixMilli()}
+	d := &Device{ID: id, Name: name, PubKey: append([]byte(nil), pubkey...),
+		Fingerprint: strings.ToLower(hex.EncodeToString(fp[:])),
+		Scopes:      scopes,
+		CreatedAt:   p.now().UnixMilli(), LastSeen: p.now().UnixMilli()}
 	p.devices[id] = d
+	snap := *d
+	persist := p.OnPersistDevice
+	p.mu.Unlock()
+	if persist != nil {
+		// Best-effort mirror for restart recovery; memory CAS stays
+		// authoritative so pairing never blocks on store IO.
+		go persist(snap)
+	}
 	return d, nil
 }
 
@@ -149,9 +166,25 @@ func (p *PairManager) Authenticate(deviceID, nonce string, sig []byte) ([]string
 // Revoke immediately disconnects + blacklists (Plan 14 S2).
 func (p *PairManager) Revoke(deviceID string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if d, ok := p.devices[deviceID]; ok {
 		d.Revoked = true
+	}
+	hook := p.OnRevokeDevice
+	p.mu.Unlock()
+	if hook != nil {
+		go hook(deviceID)
+	}
+}
+
+// LoadPersisted rehydrates the in-memory registry from the store mirror
+// (restart recovery; store stays the durable mirror, memory stays the race
+// authority for the current boot).
+func (p *PairManager) LoadPersisted(devs []Device) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, d := range devs {
+		cp := d
+		p.devices[cp.ID] = &cp
 	}
 }
 

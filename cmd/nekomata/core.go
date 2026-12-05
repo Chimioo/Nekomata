@@ -30,6 +30,7 @@ import (
 	"nekomata/internal/skill"
 	"nekomata/internal/store"
 	"nekomata/internal/tool"
+	"nekomata/internal/workspace"
 )
 
 type coreBuild struct {
@@ -126,7 +127,9 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		hub.Add(id, p, models)
 	}
 	if len(cfg.Providers) == 0 {
-		hub.Add("fake", &provider.FakeProvider{Text: "fake provider: configure providers in ~/.nekomata/config.toml"}, []string{"fake-1"})
+		if !registerEnvProvider(hub, secrets) {
+			hub.Add("fake", &provider.FakeProvider{Text: "fake provider: configure providers in ~/.nekomata/config.toml or run `nekomata init`"}, []string{"fake-1"})
+		}
 	}
 
 	// Pricing (Plan 08 §5): $NEKOMATA_HOME/pricing.toml is optional; a
@@ -171,10 +174,14 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		skillRoots = globalOnly
 	}
 	skills := skill.Discover(skillRoots)
+	disabledSkills := map[string]bool{}
+	for _, d := range cfg.Skills.Disabled {
+		disabledSkills[d] = true
+	}
 	var entries []ctxeng.SkillEntry
 	var roRoots []string
 	for _, sk := range skills {
-		if !sk.Broken {
+		if !sk.Broken && !disabledSkills[sk.Name] && !sk.DisableModelInvocation {
 			entries = append(entries, ctxeng.SkillEntry{Name: sk.Name, Description: sk.Description, Path: sk.Path})
 		}
 	}
@@ -182,11 +189,25 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		roRoots = append(roRoots, r.Dir)
 	}
 
-	// Workspace + tools
+	// Workspace + tools (opencode worktree analogue: Manager owns isolated
+	// directories, default == main root; tools resolve per-turn via ctx).
 	absRoot, _ := filepath.Abs(projectRoot)
+	wsMgr, err := workspace.NewManager(absRoot)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("workspace: %w", err)
+	}
+	for _, w := range wsMgr.List() {
+		_ = st.CreateProject(ctx, w.ID, w.Name, w.Path)
+	}
 	ws := exec.WorkspaceSession{
 		Roots: []string{absRoot}, ReadOnlyRoots: roRoots,
 		DenyList: defaultDenyList(home),
+	}
+	wsResolver := &workspace.Resolver{
+		Manager: wsMgr, Home: home,
+		ReadOnlyRoots: func() []string { return append([]string{}, roRoots...) },
+		DenyList:      func() []string { return defaultDenyList(home) },
 	}
 	blobWriter := &coreBlobWriter{st: st, dir: filepath.Join(home, "data", "blobs")}
 	toolAccess := memory.ToolAccess{S: mem, Scope: memory.ScopeProject, ScopeID: "default"}
@@ -203,7 +224,7 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		return out, nil
 	}
 	elicitSlot := &elicitorSlot{}
-	reg := tool.NewBuiltinWithOptions(ws, tool.BuiltinOptions{
+	reg := tool.NewBuiltinWithOptions(wsResolver, tool.BuiltinOptions{
 		Runner: exec.NewLocal(), Blob: blobWriter, Memory: toolAccess,
 		Elicitor: elicitSlot, AllowPrivateNetwork: false,
 	})
@@ -325,6 +346,7 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		WindowTokens: cfg.Context.WindowTokens, Threshold: cfg.Context.CompactThreshold,
 		ReserveOutput: cfg.Context.ReserveOutput, KeepTurns: cfg.Context.KeepTurns,
 		KeepFracMax: cfg.Context.KeepFracMax, L1ArchiveBytes: cfg.Context.L1ArchiveBytes,
+		Timeout: compactionTimeout(cfg.Context.CompactionTimeout),
 	}
 	if sum := makeSummarizer(hub, cfg); sum != nil {
 		cOpts.SummarizerWithCandidates = sum
@@ -358,12 +380,17 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 	rt.Hooks = hooks
 	rt.Memory = mem
 	rt.WorkspaceRoot = absRoot
+	rt.WorkspaceLookup = wsMgr.PathForOrDefault
 	rt.SandboxMode = sandboxState.Mode
 	for _, r := range skillRoots {
 		rt.SkillRoots = append(rt.SkillRoots, r.Dir)
 	}
 	rt.MaxSteps = 32
+	rt.AutoTitle = true
 	rt.Inspector = obs.NewInspector(cfg.Privacy.RetainRequests, time.Duration(cfg.Privacy.TTLDays)*24*time.Hour)
+	// Baseline context files (pi-style): AGENTS.md/CLAUDE.md project
+	// instructions ride every model request via BuildOpts.ProjectContext.
+	rt.ProjectContext = agent.LoadProjectContext(home, absRoot)
 
 	svc := agent.NewService(rt)
 	svc.Cfg = cfgSvc
@@ -374,9 +401,14 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 	svc.Hooks = hooks
 	svc.HooksCfg = hookList
 	svc.Workspace = ws
+	svc.WsManager = wsMgr
+	// Per-workspace trust: untrusted workspaces stay read-only for their own
+	// turns without forcing the whole Core read-only.
+	rt.TrustedLookup = svc.IsTrusted
 	svc.BlobDir = filepath.Join(home, "data", "blobs")
 	svc.ProjectID = "default"
 	svc.ProjectRoot = absRoot
+	svc.Home = home
 	svc.Fingerprint = fingerprint
 	svc.Trusted = trusted
 	svc.ConfiguredPermMode = cfg.Permissions.Mode
@@ -386,6 +418,15 @@ func buildCore(projectRoot string) (*coreBuild, error) {
 		MCP: mcpMgr, Mem: mem, Skills: skills, Hooks: hookList,
 		ProjectRoot: absRoot, Home: home, SkillRoots: skillRoots, Elicitor: elicitSlot,
 	}, nil
+}
+
+// compactionTimeout parses context.compaction_timeout (Plan 05 §5.1,
+// default 30s); malformed values fall back to the default.
+func compactionTimeout(raw string) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
+		return d
+	}
+	return 30 * time.Second
 }
 
 func fileExists(p string) bool {
@@ -429,8 +470,10 @@ func defaultDenyList(home string) []string {
 func skillRootsFor(home, projectRoot string, cfg config.Config) []skill.Root {
 	var roots []skill.Root
 	roots = append(roots, skill.Root{Scope: "global", Dir: filepath.Join(home, "skills")})
+	roots = append(roots, skill.Root{Scope: "global", Dir: filepath.Join(home, ".agents", "skills")})
 	roots = append(roots, skill.Root{Scope: "project", Dir: filepath.Join(projectRoot, ".nekomata", "skills")})
 	roots = append(roots, skill.Root{Scope: "project", Dir: filepath.Join(projectRoot, "skills")})
+	roots = append(roots, skill.Root{Scope: "project", Dir: filepath.Join(projectRoot, ".agents", "skills")})
 	for _, er := range cfg.Skills.ExtraRoots {
 		if !filepath.IsAbs(er) {
 			er = filepath.Join(projectRoot, er)
@@ -441,46 +484,44 @@ func skillRootsFor(home, projectRoot string, cfg config.Config) []skill.Root {
 }
 
 func toProviderConfig(id string, pc config.ProviderCfg, secrets *config.SecretStore) provider.Config {
-	p := provider.Config{
-		ID: id, APIType: pc.APIType, BaseURL: pc.BaseURL,
-		Headers:   config.ExpandMap(pc.Headers, secrets, ""),
-		Query:     config.ExpandMap(pc.Query, secrets, ""),
-		BodyMerge: pc.BodyMerge,
-		Compat: provider.Compat{
-			MergeConsecutiveUser: pc.Compat.MergeConsecutiveUser,
-			SystemAsUser:         pc.Compat.SystemAsUser,
-			ParallelToolCalls:    pc.Compat.ParallelToolCalls,
-			StrictAlternation:    pc.Compat.StrictAlternation,
-		},
+	return agent.ToProviderConfig(id, pc, secrets)
+}
+
+func registerEnvProvider(hub *provider.HubImpl, secrets *config.SecretStore) bool {
+	type envSpec struct {
+		env     string
+		id      string
+		apiType string
+		baseURL string
+		model   string
+		header  string
+		scheme  string
 	}
-	if pc.Auth.SecretRef != "" {
-		if v, ok := config.ExpandSecretRef(pc.Auth.SecretRef, secrets); ok {
-			p.APIKey = v
-			if pc.Auth.Header != "" {
-				if p.Headers == nil {
-					p.Headers = map[string]string{}
-				}
-				val := v
-				if pc.Auth.Scheme != "" {
-					val = pc.Auth.Scheme + " " + v
-				}
-				p.Headers[pc.Auth.Header] = val
-				p.APIKey = ""
-			}
+	specs := []envSpec{
+		{"DEEPSEEK_API_KEY", "deepseek", "openai-chat", "https://api.deepseek.com/v1", "deepseek-chat", "Authorization", "Bearer"},
+		{"OPENAI_API_KEY", "openai", "openai-chat", "https://api.openai.com/v1", "gpt-4o-mini", "Authorization", "Bearer"},
+		{"ANTHROPIC_API_KEY", "anthropic", "anthropic", "https://api.anthropic.com", "claude-sonnet-4-20250514", "x-api-key", ""},
+		{"GEMINI_API_KEY", "gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", "x-goog-api-key", ""},
+	}
+	for _, sp := range specs {
+		key := strings.TrimSpace(os.Getenv(sp.env))
+		if key == "" {
+			continue
 		}
-	}
-	for _, op := range pc.BodyOps {
-		p.BodyOps = append(p.BodyOps, provider.BodyOp{Op: op.Op, Path: op.Path, Value: op.Value, From: op.From})
-	}
-	if pc.Caps != nil {
-		p.Caps = provider.ModelCaps{
-			Context: pc.Caps.Context, MaxOutput: pc.Caps.MaxOutput, Vision: pc.Caps.Vision,
-			ToolUse: pc.Caps.ToolUse, Reasoning: pc.Caps.Reasoning, Cache: pc.Caps.Cache,
-			StrictAlternation: pc.Caps.StrictAlternation,
+		secrets.Mem[sp.id] = key
+		pc := config.ProviderCfg{
+			APIType: sp.apiType,
+			BaseURL: sp.baseURL,
+			Auth:    config.AuthCfg{SecretRef: "secret://" + sp.id, Header: sp.header, Scheme: sp.scheme},
 		}
-		p.HasCaps = true
+		p, err := provider.New(toProviderConfig(sp.id, pc, secrets))
+		if err != nil {
+			continue
+		}
+		hub.Add(sp.id, p, []string{sp.model})
+		return true
 	}
-	return p
+	return false
 }
 
 func makeSummarizer(hub provider.Hub, cfg config.Config) func(ctx context.Context, input string) (string, []string, []ctxeng.MemoryCandidate, []string, error) {
@@ -504,9 +545,17 @@ func makeSummarizer(hub provider.Hub, cfg config.Config) func(ctx context.Contex
 			return "", nil, nil, nil, err
 		}
 		req := provider.ModelRequest{
-			System: "You compress conversation history. Return strict JSON: " +
-				`{"summary":"...","session_notes":["..."],"memory_candidates":[{"scope":"session|project|global","kind":"fact","content":"..."}],"skills_used":["skill-a"]}`,
+			System: "You compress conversation history for a coding agent. " +
+				"Return strict JSON only, no prose: " +
+				`{"summary":"...","session_notes":["..."],"memory_candidates":[{"scope":"session|project|global","kind":"fact","content":"..."}],"skills_used":["skill-a"]}` +
+				" The summary must cover, in order: goal; completed work; key decisions and why; " +
+				"pending work and next steps; files/commands/identifiers quoted verbatim; " +
+				"constraints and user preferences; open questions. " +
+				"session_notes holds operator-facing state the next turn needs (ids, paths, exact strings). " +
+				"memory_candidates holds durable atomic facts (scope session for this thread, project/global sparingly). " +
+				"skills_used names skills referenced in the covered range.",
 			Messages: []provider.WireMsg{{Role: "user", Text: input}},
+			Model:    model,
 			Meta:     map[string]any{},
 		}
 		ch, err := p.Stream(ctx, req)

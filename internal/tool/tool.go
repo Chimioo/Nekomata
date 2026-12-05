@@ -75,6 +75,17 @@ func (r *DynamicRegistry) Register(t Tool, h Handler) error {
 	return nil
 }
 
+// UnregisterWhere removes all tools matching pred (used by live MCP sync).
+func (r *DynamicRegistry) UnregisterWhere(pred func(Tool) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, e := range r.tools {
+		if pred(e.tool) {
+			delete(r.tools, name)
+		}
+	}
+}
+
 func (r *DynamicRegistry) List() []Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

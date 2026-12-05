@@ -7,6 +7,9 @@ import (
 	"syscall"
 )
 
+// HideWindow is a no-op on non-Windows platforms.
+func HideWindow(cmd *exec.Cmd) {}
+
 func prepareCommand(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

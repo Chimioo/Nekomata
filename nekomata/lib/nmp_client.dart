@@ -11,7 +11,10 @@ import 'noise.dart';
 /// [NmpClientBase] is the seam ChatPage/ThreadsPage program against so widget
 /// tests can inject scripted fakes; [NmpClient] is the real transport.
 abstract class NmpClientBase {
-  Future<Map<String, dynamic>> request(String method, [Map<String, dynamic> params = const {}]);
+  Future<Map<String, dynamic>> request(
+    String method, [
+    Map<String, dynamic> params = const {},
+  ]);
   Stream<Map<String, dynamic>> get events;
   Future<void> close();
 }
@@ -117,21 +120,34 @@ class NmpClient implements NmpClientBase {
       // No SecureSocket path: failing closed beats silently sending
       // plaintext. Use wss:// (WebSocket) or Noise E2E instead.
       throw UnsupportedError(
-          'TCP+TLS is not supported: use WebSocket wss:// or Noise E2E instead');
+        'TCP+TLS is not supported: use WebSocket wss:// or Noise E2E instead',
+      );
     }
     if (useWebSocket) {
       final ws = await WebSocket.connect('$wsScheme://$host:$port/nmp');
       _ws = ws;
-      _sub = ws.listen(_onWsData, onDone: _onClosed, onError: (e) {
-        _status.add('error: $e');
-      });
+      _sub = ws.listen(
+        _onWsData,
+        onDone: _onClosed,
+        onError: (e) {
+          _handleDisconnect(e);
+        },
+      );
     } else {
-      final socket = await Socket.connect(host, port, timeout: const Duration(seconds: 8));
+      final socket = await Socket.connect(
+        host,
+        port,
+        timeout: const Duration(seconds: 8),
+      );
       _socket = socket;
       _sub = socket
           .cast<List<int>>()
           .transform(utf8.decoder)
-          .listen(_onData, onDone: _onClosed, onError: (e) => _status.add('error: $e'));
+          .listen(
+            _onData,
+            onDone: _onClosed,
+            onError: (e) => _handleDisconnect(e),
+          );
     }
     _status.add('connected');
     if (noiseMode != null && noiseMode!.trim().isNotEmpty) {
@@ -139,7 +155,11 @@ class NmpClient implements NmpClientBase {
     }
     await request('initialize', {
       'protocol': 'nmp/1.0',
-      'client': {'name': 'nekomata-flutter', 'version': '0.3.0', 'platform': Platform.operatingSystem},
+      'client': {
+        'name': 'nekomata-flutter',
+        'version': '0.3.0',
+        'platform': Platform.operatingSystem,
+      },
       'capabilities': {'mcpApps': true, 'images': true, 'notifications': true},
       if (bootstrapToken != null && bootstrapToken!.isNotEmpty)
         'bootstrap_token': bootstrapToken!,
@@ -205,51 +225,92 @@ class NmpClient implements NmpClientBase {
       final completer = _pending.remove(id)!;
       final err = msg['error'];
       if (err is Map) {
-        completer.completeError(NmpException(
-          (err['code'] as num?)?.toInt() ?? -32000,
-          err['message']?.toString() ?? 'error',
-          (err['data'] as Map?)?['kind']?.toString() ?? 'internal',
-        ));
+        completer.completeError(
+          NmpException(
+            (err['code'] as num?)?.toInt() ?? -32000,
+            err['message']?.toString() ?? 'error',
+            (err['data'] as Map?)?['kind']?.toString() ?? 'internal',
+          ),
+        );
       } else {
-        completer.complete((msg['result'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{});
+        completer.complete(
+          (msg['result'] as Map?)?.cast<String, dynamic>() ??
+              <String, dynamic>{},
+        );
       }
       return;
     }
     final method = msg['method']?.toString();
     if (method != null) {
-      final params = (msg['params'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      final params =
+          (msg['params'] as Map?)?.cast<String, dynamic>() ??
+          <String, dynamic>{};
       params['__method'] = method;
       _events.add(params);
     }
   }
 
   void _onClosed() {
-    _status.add('closed');
+    _handleDisconnect(null);
+  }
+
+  /// Tears down a dead bearer: subscription, socket, pending requests.
+  /// Without nulling the socket, `connected` stays true and later writes
+  /// hit a dead connection (errno 10054 after a Core restart), surfacing
+  /// as an uncatchable zone error that kills the app.
+  void _handleDisconnect(Object? cause) {
+    _status.add(cause == null ? 'closed' : 'error: $cause');
+    _sub?.cancel();
+    _sub = null;
+    try {
+      _socket?.destroy();
+    } catch (_) {}
+    _socket = null;
+    if (_ws != null) {
+      try {
+        _ws!.close();
+      } catch (_) {}
+    }
+    _ws = null;
+    _noise = null;
     final waiter = _hsWaiter;
     _hsWaiter = null;
     if (waiter != null && !waiter.isCompleted) {
       waiter.completeError(
-          const NmpException(-32000, 'connection closed', 'network'));
+        const NmpException(-32000, 'connection closed', 'network'),
+      );
     }
     for (final c in _pending.values) {
-      if (!c.isCompleted) c.completeError(const NmpException(-32000, 'connection closed', 'network'));
+      if (!c.isCompleted) {
+        c.completeError(
+          const NmpException(-32000, 'connection closed', 'network'),
+        );
+      }
     }
     _pending.clear();
   }
 
   void _send(Map<String, dynamic> frame) {
+    if (!connected) {
+      throw const NmpException(-32000, 'connection closed, 请返回重连', 'network');
+    }
     final json = jsonEncode(frame);
-    if (_ws != null) {
-      // WS message-oriented: one text message per frame, no delimiter.
-      _ws!.add(_noise != null ? _noise!.wrap(utf8.encode(json)) : json);
-    } else {
-      final String data;
-      if (_noise != null) {
-        data = '${_noise!.wrap(utf8.encode(json))}\n';
+    try {
+      if (_ws != null) {
+        // WS message-oriented: one text message per frame, no delimiter.
+        _ws!.add(_noise != null ? _noise!.wrap(utf8.encode(json)) : json);
       } else {
-        data = '$json\n';
+        final String data;
+        if (_noise != null) {
+          data = '${_noise!.wrap(utf8.encode(json))}\n';
+        } else {
+          data = '$json\n';
+        }
+        _socket?.add(utf8.encode(data));
       }
-      _socket?.add(utf8.encode(data));
+    } catch (e) {
+      _handleDisconnect(e);
+      throw const NmpException(-32000, 'connection lost, 请返回重连', 'network');
     }
   }
 
@@ -267,10 +328,13 @@ class NmpClient implements NmpClientBase {
     }
     final c = Completer<String>();
     _hsWaiter = c;
-    return c.future.timeout(const Duration(seconds: 15), onTimeout: () {
-      if (identical(_hsWaiter, c)) _hsWaiter = null;
-      throw const NmpException(-32000, 'noise handshake timeout', 'network');
-    });
+    return c.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        if (identical(_hsWaiter, c)) _hsWaiter = null;
+        throw const NmpException(-32000, 'noise handshake timeout', 'network');
+      },
+    );
   }
 
   /// Runs the initiator side of the Noise handshake before any NMP frame.
@@ -283,7 +347,10 @@ class NmpClient implements NmpClientBase {
     }
     if (noiseStatic != null && noiseStatic!.length != 32) {
       throw const NmpException(
-          -32000, 'noise static must be 32 bytes', 'config');
+        -32000,
+        'noise static must be 32 bytes',
+        'config',
+      );
     }
     final local = noiseStatic != null
         ? await NoiseKeypair.fromSecret(noiseStatic!)
@@ -294,7 +361,10 @@ class NmpClient implements NmpClientBase {
     } else {
       if (noisePeerStatic == null || noisePeerStatic!.length != 32) {
         throw const NmpException(
-            -32000, 'IK needs the responder 32-byte static', 'config');
+          -32000,
+          'IK needs the responder 32-byte static',
+          'config',
+        );
       }
       hs = NoiseHandshake.ikInitiator(local, noisePeerStatic!);
     }
@@ -311,13 +381,19 @@ class NmpClient implements NmpClientBase {
           raw = noiseDecodeFrame(line);
         } catch (_) {
           throw const NmpException(
-              -32000, 'noise handshake frame encoding', 'network');
+            -32000,
+            'noise handshake frame encoding',
+            'network',
+          );
         }
         try {
           await hs.readMessage(raw);
         } on NoiseException catch (e) {
-          throw NmpException(-32000, 'noise handshake failed: ${e.message}',
-              'network');
+          throw NmpException(
+            -32000,
+            'noise handshake failed: ${e.message}',
+            'network',
+          );
         }
         myTurn = true;
       }
@@ -329,15 +405,29 @@ class NmpClient implements NmpClientBase {
   }
 
   @override
-  Future<Map<String, dynamic>> request(String method, [Map<String, dynamic> params = const {}]) async {
+  Future<Map<String, dynamic>> request(
+    String method, [
+    Map<String, dynamic> params = const {},
+  ]) async {
+    if (!connected) {
+      throw const NmpException(-32000, 'connection closed, 请返回重连', 'network');
+    }
     final id = 'req-${++_seq}';
     final completer = Completer<Map<String, dynamic>>();
     _pending[id] = completer;
-    _send({'jsonrpc': '2.0', 'id': id, 'method': method, 'params': params});
-    return completer.future.timeout(const Duration(seconds: 60), onTimeout: () {
+    try {
+      _send({'jsonrpc': '2.0', 'id': id, 'method': method, 'params': params});
+    } catch (e) {
       _pending.remove(id);
-      throw const NmpException(-32000, 'request timeout', 'network');
-    });
+      rethrow;
+    }
+    return completer.future.timeout(
+      const Duration(seconds: 60),
+      onTimeout: () {
+        _pending.remove(id);
+        throw const NmpException(-32000, 'request timeout', 'network');
+      },
+    );
   }
 
   @override
@@ -346,7 +436,8 @@ class NmpClient implements NmpClientBase {
     _hsWaiter = null;
     if (waiter != null && !waiter.isCompleted) {
       waiter.completeError(
-          const NmpException(-32000, 'connection closed', 'network'));
+        const NmpException(-32000, 'connection closed', 'network'),
+      );
     }
     await _sub?.cancel();
     await _ws?.close();

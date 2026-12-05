@@ -70,3 +70,35 @@ func TestPairExpiryAndRevoke(t *testing.T) {
 		t.Fatal("revoked device must fail challenge")
 	}
 }
+
+func TestPairPersistHooks(t *testing.T) {
+	pm, _ := NewPairManager("core1")
+	var persisted []Device
+	var revoked []string
+	done := make(chan struct{}, 2)
+	pm.OnPersistDevice = func(d Device) { persisted = append(persisted, d); done <- struct{}{} }
+	pm.OnRevokeDevice = func(id string) { revoked = append(revoked, id); done <- struct{}{} }
+	qr, _ := pm.Mint(nil)
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	dev, err := pm.Confirm(qr.Code, "ui", []byte(pub), []string{"chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.Fingerprint == "" {
+		t.Fatal("fingerprint must be set for out-of-band verification")
+	}
+	<-done
+	if len(persisted) != 1 || persisted[0].ID != dev.ID {
+		t.Fatalf("persist hook not fired: %+v", persisted)
+	}
+	pm.Revoke(dev.ID)
+	<-done
+	if len(revoked) != 1 || revoked[0] != dev.ID {
+		t.Fatalf("revoke hook not fired: %+v", revoked)
+	}
+	pm2, _ := NewPairManager("core1")
+	pm2.LoadPersisted(persisted)
+	if _, _, err := pm2.Challenge(dev.ID); err != nil {
+		t.Fatalf("rehydrated device must challenge: %v", err)
+	}
+}

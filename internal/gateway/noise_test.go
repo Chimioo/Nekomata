@@ -105,9 +105,9 @@ func nmpCall(t *testing.T, nc *transport.NoiseConn, id, method string, params ma
 
 func TestNoiseServeConnRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		cRole      transport.NoiseRole
-		sRole      transport.NoiseRole
+		name        string
+		cRole       transport.NoiseRole
+		sRole       transport.NoiseRole
 		shareStatic bool
 	}{
 		{"xx", transport.RoleXXInitiator, transport.RoleXXResponder, false},
@@ -254,7 +254,9 @@ func TestNoiseOverRelayEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- gw.ServeNoiseConn(ctx, "relay:"+coreID, coreSide, transport.RoleXXResponder, ks, nil) }()
+	go func() {
+		serveErr <- gw.ServeNoiseConn(ctx, "relay:"+coreID, coreSide, transport.RoleXXResponder, ks, nil)
+	}()
 	nc, err := transport.ShakeHands(uiWire, transport.RoleXXInitiator, kc, nil)
 	if err != nil {
 		t.Fatal(err)

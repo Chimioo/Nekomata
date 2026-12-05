@@ -30,6 +30,8 @@ type Server struct {
 	ToolsDeny      []string
 	Enabled        bool
 	Status         string // disabled|starting|ready|auth_required|failed
+	LastError      string
+	Scope          string // global|project
 	// Auth selects none|bearer|oauth (Plan 09 §2); OAuth carries the IdP
 	// wiring for auth == "oauth" (Plan 09 §6, from [mcp.servers.<id>.oauth]).
 	Auth           string
@@ -173,7 +175,31 @@ func (m *Manager) SetStatus(id, status string) {
 	defer m.mu.Unlock()
 	if s, ok := m.servers[id]; ok {
 		s.Status = status
+		if status == "ready" || status == "disabled" {
+			s.LastError = ""
+		}
 	}
+}
+
+func (m *Manager) setFailed(id string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.servers[id]; ok {
+		s.Status = "failed"
+		if err != nil {
+			s.LastError = err.Error()
+		}
+	}
+}
+
+// Remove deletes a server and its client/cache from the manager.
+func (m *Manager) Remove(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.servers, id)
+	delete(m.clients, id)
+	delete(m.pending, id)
+	m.generation++
 }
 
 // Refresh pulls tool lists (new-Turn snapshot semantics: caller swaps registries per Turn).
@@ -198,7 +224,7 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		}
 		tools, err := j.c.ListTools(ctx)
 		if err != nil {
-			m.SetStatus(j.id, "failed")
+			m.setFailed(j.id, err)
 			continue
 		}
 		filtered := filterTools(tools, j.s.ToolsAllow, j.s.ToolsDeny)
@@ -230,6 +256,7 @@ func (m *Manager) Refresh(ctx context.Context) error {
 			m.generation++
 		}
 		j.s.Status = "ready"
+		j.s.LastError = ""
 		m.mu.Unlock()
 	}
 	return nil
@@ -522,7 +549,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		m.SetStatus(j.id, "starting")
 		client, err := dialServer(ctx, j.id, j.s)
 		if err != nil {
-			m.SetStatus(j.id, "failed")
+			m.setFailed(j.id, err)
 			continue
 		}
 		m.mu.Lock()
@@ -546,6 +573,7 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 	s.Enabled = enabled
 	if !enabled {
 		s.Status = "disabled"
+		s.LastError = ""
 		s.toolCache = nil
 		delete(m.clients, id)
 		m.mu.Unlock()
@@ -561,7 +589,7 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 	m.SetStatus(id, "starting")
 	client, err := dialServer(ctx, id, cp)
 	if err != nil {
-		m.SetStatus(id, "failed")
+		m.setFailed(id, err)
 		return err
 	}
 	m.mu.Lock()
@@ -599,13 +627,115 @@ func (m *Manager) Servers() []map[string]any {
 	for id, s := range m.servers {
 		out = append(out, map[string]any{
 			"server": id, "transport": s.Transport, "status": s.Status,
-			"enabled": s.Enabled, "approval": s.Approval,
+			"enabled": s.Enabled, "approval": s.Approval, "auth": s.Auth,
+			"url": s.URL, "command": s.Command, "args": append([]string(nil), s.Args...),
+			"cwd": s.CWD, "startup_timeout": s.StartupTimeout, "tool_timeout": s.ToolTimeout,
+			"tools_allow": append([]string(nil), s.ToolsAllow...),
+			"tools_deny": append([]string(nil), s.ToolsDeny...),
+			"scope": s.Scope, "error": s.LastError,
 			"tools": len(s.toolCache),
 			"resources": len(s.resourceCache), "prompts": len(s.promptCache),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["server"].(string) < out[j]["server"].(string) })
 	return out
+}
+
+// ToolList returns detailed tool entries for one server (or all if server == "").
+func (m *Manager) ToolList(server string) []map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []map[string]any{}
+	for id, s := range m.servers {
+		if server != "" && id != server {
+			continue
+		}
+		for _, t := range s.toolCache {
+			out = append(out, map[string]any{
+				"server": id, "name": t.Name, "wire": WireName(id, t.Name),
+				"description": t.Description, "schema": t.Schema,
+				"needs_approval": s.Approval == "ask",
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i]["server"].(string) != out[j]["server"].(string) {
+			return out[i]["server"].(string) < out[j]["server"].(string)
+		}
+		return out[i]["name"].(string) < out[j]["name"].(string)
+	})
+	return out
+}
+
+// Test dials (or re-dials) a single server and refreshes its directory,
+// returning live status, latency, counts, and any error.
+func (m *Manager) Test(ctx context.Context, id string) (map[string]any, error) {
+	m.mu.Lock()
+	s, ok := m.servers[id]
+	if !ok {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("mcp server not found: %s", id)
+	}
+	cp := *s
+	existing := m.clients[id]
+	m.mu.Unlock()
+
+	start := time.Now()
+	if existing == nil {
+		m.SetStatus(id, "starting")
+		client, err := dialServer(ctx, id, cp)
+		if err != nil {
+			m.setFailed(id, err)
+			return map[string]any{
+				"server": id, "ok": false, "status": "failed",
+				"error": err.Error(), "latency_ms": time.Since(start).Milliseconds(),
+			}, nil
+		}
+		m.mu.Lock()
+		m.clients[id] = client
+		existing = client
+		m.mu.Unlock()
+	}
+	tools, err := existing.ListTools(ctx)
+	if err != nil {
+		m.setFailed(id, err)
+		return map[string]any{
+			"server": id, "ok": false, "status": "failed",
+			"error": err.Error(), "latency_ms": time.Since(start).Milliseconds(),
+		}, nil
+	}
+	filtered := filterTools(tools, cp.ToolsAllow, cp.ToolsDeny)
+	var resources []ResourceDef
+	if rc, ok := existing.(ResourceClient); ok {
+		if rlist, rerr := rc.ListResources(ctx); rerr == nil {
+			resources = rlist
+		}
+	}
+	var prompts []PromptDef
+	if pc, ok := existing.(PromptClient); ok {
+		if plist, perr := pc.ListPrompts(ctx); perr == nil {
+			prompts = plist
+		}
+	}
+	m.mu.Lock()
+	if srv, ok := m.servers[id]; ok {
+		srv.toolCache = filtered
+		srv.resourceCache = resources
+		srv.promptCache = prompts
+		srv.wireToReal = map[string]string{}
+		for _, t := range filtered {
+			srv.wireToReal[WireName(id, t.Name)] = t.Name
+		}
+		srv.Status = "ready"
+		srv.LastError = ""
+		m.generation++
+	}
+	m.mu.Unlock()
+	return map[string]any{
+		"server": id, "ok": true, "status": "ready",
+		"tools": len(filtered), "resources": len(resources), "prompts": len(prompts),
+		"latency_ms": time.Since(start).Milliseconds(),
+	}, nil
 }
 
 // GetServer returns a copy of one server's config (OAuth wiring included).

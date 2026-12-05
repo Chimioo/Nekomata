@@ -68,6 +68,8 @@
     "elicit/request",
     "approval/resolved",
     "thread/updated",
+    "workspace/created",
+    "workspace/removed",
     "mcp/status",
     "mcp/oauth",
     "mcp/app",
@@ -82,13 +84,22 @@
     "heartbeat_miss": 3
   },
   "methods": {
+    "approval/get": {
+      "scope": "chat"
+    },
+    "approval/list": {
+      "scope": "chat"
+    },
     "approval/respond": {
       "scope": "chat"
     },
     "authenticate": {
-      "scope": "none"
+      "auth_exempt": true,
+      "scope": "none",
+      "sensitive": true
     },
     "authenticate/challenge": {
+      "auth_exempt": true,
       "scope": "none"
     },
     "blob/get": {
@@ -104,19 +115,38 @@
       "scope": "observe"
     },
     "config/write": {
-      "scope": "admin"
+      "scope": "admin",
+      "sensitive": true
     },
     "device/confirm": {
-      "scope": "chat"
+      "scope": "admin",
+      "sensitive": true
+    },
+    "device/list": {
+      "scope": "admin"
     },
     "device/pair": {
-      "scope": "none"
+      "auth_exempt": true,
+      "scope": "none",
+      "sensitive": true
+    },
+    "device/revoke": {
+      "scope": "admin"
+    },
+    "elicit/list": {
+      "scope": "chat"
     },
     "elicit/respond": {
       "scope": "chat"
     },
+    "executor/list": {
+      "scope": "observe"
+    },
     "executor/run": {
       "scope": "exec-proxy"
+    },
+    "fs/list": {
+      "scope": "chat"
     },
     "fs/read": {
       "scope": "chat"
@@ -127,7 +157,11 @@
     "hook/list": {
       "scope": "observe"
     },
+    "hook/test": {
+      "scope": "admin"
+    },
     "initialize": {
+      "auth_exempt": true,
       "scope": "none"
     },
     "mcp/app_call": {
@@ -136,11 +170,16 @@
     "mcp/call": {
       "scope": "admin"
     },
+    "mcp/delete": {
+      "scope": "admin"
+    },
     "mcp/list": {
       "scope": "observe"
     },
     "mcp/oauthCallback": {
-      "scope": "none"
+      "auth_exempt": true,
+      "scope": "none",
+      "sensitive": true
     },
     "mcp/oauth_refresh": {
       "scope": "admin"
@@ -160,38 +199,118 @@
     "mcp/resource_read": {
       "scope": "observe"
     },
+    "mcp/restart": {
+      "scope": "admin"
+    },
+    "mcp/save": {
+      "scope": "admin",
+      "sensitive": true
+    },
     "mcp/setEnabled": {
       "scope": "admin"
     },
+    "mcp/status": {
+      "scope": "observe"
+    },
+    "mcp/test": {
+      "scope": "admin"
+    },
+    "mcp/tool_list": {
+      "scope": "observe"
+    },
+    "memory/delete": {
+      "scope": "chat"
+    },
+    "memory/list": {
+      "scope": "chat"
+    },
     "memory/search": {
+      "scope": "chat"
+    },
+    "memory/update": {
       "scope": "chat"
     },
     "memory/write": {
       "scope": "chat"
     },
+    "provider/delete": {
+      "scope": "admin"
+    },
+    "provider/fetchModels": {
+      "scope": "admin",
+      "sensitive": true
+    },
     "provider/list": {
       "scope": "observe"
     },
+    "provider/models": {
+      "scope": "observe"
+    },
+    "provider/save": {
+      "scope": "admin",
+      "sensitive": true
+    },
     "provider/setSecret": {
-      "scope": "admin"
+      "scope": "admin",
+      "sensitive": true
     },
     "provider/test": {
+      "scope": "admin"
+    },
+    "skill/delete": {
       "scope": "admin"
     },
     "skill/list": {
       "scope": "observe"
     },
+    "skill/read": {
+      "scope": "observe"
+    },
+    "skill/reload": {
+      "scope": "admin"
+    },
+    "skill/save": {
+      "scope": "admin"
+    },
+    "skill/setEnabled": {
+      "scope": "admin"
+    },
     "system/config": {
       "scope": "chat"
     },
-    "system/info": {
+    "system/doctor": {
       "scope": "observe"
+    },
+    "system/info": {
+      "auth_exempt": true,
+      "scope": "observe"
+    },
+    "system/ping": {
+      "scope": "observe"
+    },
+    "system/requests": {
+      "scope": "observe"
+    },
+    "system/usage": {
+      "scope": "observe"
+    },
+    "thread/archive": {
+      "scope": "chat"
     },
     "thread/attach": {
       "scope": "observe"
     },
+    "thread/autotitle": {
+      "scope": "chat"
+    },
     "thread/create": {
       "scope": "chat"
+    },
+    "thread/delete": {
+      "scope": "chat"
+    },
+    "thread/detach": {
+      "scope": "observe"
     },
     "thread/fork": {
       "scope": "chat"
@@ -199,11 +318,17 @@
     "thread/list": {
       "scope": "observe"
     },
+    "thread/move": {
+      "scope": "chat"
+    },
     "thread/read": {
       "scope": "observe"
     },
-    "thread/updated": {
+    "thread/rename": {
       "scope": "chat"
+    },
+    "thread/search": {
+      "scope": "observe"
     },
     "turn/compact": {
       "scope": "chat"
@@ -216,6 +341,36 @@
     },
     "turn/steer": {
       "scope": "chat"
+    },
+    "workspace/add": {
+      "scope": "admin"
+    },
+    "workspace/baseline_reset": {
+      "scope": "chat"
+    },
+    "workspace/compare": {
+      "scope": "observe"
+    },
+    "workspace/create": {
+      "scope": "chat"
+    },
+    "workspace/diff": {
+      "scope": "observe"
+    },
+    "workspace/list": {
+      "scope": "observe"
+    },
+    "workspace/remove": {
+      "scope": "chat"
+    },
+    "workspace/rollback": {
+      "scope": "chat"
+    },
+    "workspace/snapshot": {
+      "scope": "chat"
+    },
+    "workspace/snapshots": {
+      "scope": "observe"
     }
   },
   "protocol": "nmp/1.0",

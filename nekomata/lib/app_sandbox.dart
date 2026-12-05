@@ -46,14 +46,19 @@ AppValidation validateAppAdvert(Map<String, dynamic> e) {
   if (parsed == null || parsed.scheme != 'ui') {
     reasons.add('uri must use the ui:// scheme');
   }
-  final mime = (e['mime']?.toString() ?? '').split(';').first.trim().toLowerCase();
+  final mime = (e['mime']?.toString() ?? '')
+      .split(';')
+      .first
+      .trim()
+      .toLowerCase();
   if (mime != 'text/html') reasons.add('mime must be text/html');
   final hash = e['sha256']?.toString() ?? '';
   if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hash)) {
     reasons.add('sha256 must be 64 hex chars');
   }
   final size = e['size'];
-  final sizeOk = (size is int && size >= 0 && size <= maxAppStageBytes) ||
+  final sizeOk =
+      (size is int && size >= 0 && size <= maxAppStageBytes) ||
       (size is double && size >= 0 && size <= maxAppStageBytes);
   if (!sizeOk) reasons.add('size out of range');
   final csp = e['csp']?.toString() ?? '';
@@ -92,8 +97,14 @@ class McpAppCard extends StatelessWidget {
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: ExpansionTile(
         leading: const Icon(Icons.widgets_outlined),
-        title: Text('App: ${app.uri}', maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text('${app.server} · ${app.mime} · ${(app.size / 1024).toStringAsFixed(1)} KB'),
+        title: Text(
+          'App: ${app.uri}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          '${app.server} · ${app.mime} · ${(app.size / 1024).toStringAsFixed(1)} KB',
+        ),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         children: [
           Align(
@@ -113,8 +124,10 @@ class McpAppCard extends StatelessWidget {
           else
             const Align(
               alignment: Alignment.centerLeft,
-              child: Text('Sandboxed view arrives with the native WebView shell.',
-                  style: TextStyle(fontSize: 12)),
+              child: Text(
+                'Sandboxed view arrives with the native WebView shell.',
+                style: TextStyle(fontSize: 12),
+              ),
             ),
         ],
       ),
@@ -125,7 +138,11 @@ class McpAppCard extends StatelessWidget {
 /// Rejection card: shown instead of the app card when the advert fails the
 /// sandbox contract. Never renders the payload.
 class AppWarningCard extends StatelessWidget {
-  const AppWarningCard({super.key, required this.reasons, required this.rawUri});
+  const AppWarningCard({
+    super.key,
+    required this.reasons,
+    required this.rawUri,
+  });
   final List<String> reasons;
   final String rawUri;
 
@@ -172,9 +189,6 @@ Map<String, dynamic> appChatItem(Map<String, dynamic> event) {
   return {
     'id': 'app-blocked-${event['uri'] ?? 'unknown'}-${reasons.length}',
     'kind': 'mcp_app_blocked',
-    'payload': {
-      'uri': event['uri']?.toString() ?? '',
-      'reasons': reasons,
-    },
+    'payload': {'uri': event['uri']?.toString() ?? '', 'reasons': reasons},
   };
 }

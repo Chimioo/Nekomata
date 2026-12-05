@@ -1,6 +1,8 @@
 #!/usr/bin/env sh
-# Build the Core executable as libnekomata.so for the Flutter Android app.
-# The binary is intentionally not committed; run this before assembling.
+# Stage the Core executable as libnekomata.so for the Flutter Android app.
+# The binary is intentionally not committed. `scripts/build-app.sh android`
+# runs this script and then builds the self-contained APK (Core + UI); this
+# script alone just stages the Core ELF.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 dst="$root/nekomata/android/app/src/main/jniLibs/arm64-v8a"

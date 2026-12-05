@@ -7,23 +7,29 @@ import "context"
 // is set, which models a multi-step script without looping forever.
 type FakeProvider struct {
 	Text            string
+	Reasoning       string
 	ToolCalls       []ToolCallFrag
 	Usage           *Usage
 	Err             *ProviderErr
 	LatencyMs       int64
 	AlwaysToolCalls bool
+	LastReq         ModelRequest
 	calls           int
 }
 
 func (f *FakeProvider) Stream(ctx context.Context, req ModelRequest) (<-chan StreamEvent, error) {
 	ch := make(chan StreamEvent, 16)
 	f.calls++
+	f.LastReq = req
 	first := f.calls == 1
 	go func() {
 		defer close(ch)
 		if f.Err != nil {
 			ch <- StreamEvent{Kind: "error", Err: f.Err}
 			return
+		}
+		if f.Reasoning != "" {
+			ch <- StreamEvent{Kind: "reasoning_delta", Reasoning: f.Reasoning}
 		}
 		if f.Text != "" {
 			ch <- StreamEvent{Kind: "text_delta", Text: f.Text}

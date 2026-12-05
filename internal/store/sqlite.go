@@ -283,9 +283,19 @@ func (s *sqliteStore) ListThreads(ctx context.Context, projectID string, limit i
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id,project_id,title,parent_thread_id,fork_at_seq,profile,overrides,memory_mode,last_seq,archived,created_at,updated_at FROM threads WHERE project_id=? ORDER BY updated_at DESC LIMIT ?",
-		projectID, limit+1)
+	// Empty projectID lists every project (Plan 01: projectId optional).
+	// This matches the memory backend wildcard so `thread/list{}` works.
+	var rows *sql.Rows
+	var err error
+	if projectID == "" {
+		rows, err = s.db.QueryContext(ctx,
+			"SELECT id,project_id,title,parent_thread_id,fork_at_seq,profile,overrides,memory_mode,last_seq,archived,created_at,updated_at FROM threads ORDER BY updated_at DESC LIMIT ?",
+			limit+1)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			"SELECT id,project_id,title,parent_thread_id,fork_at_seq,profile,overrides,memory_mode,last_seq,archived,created_at,updated_at FROM threads WHERE project_id=? ORDER BY updated_at DESC LIMIT ?",
+			projectID, limit+1)
+	}
 	if err != nil {
 		return nil, "", errx.Wrap(errx.KindInternal, "list threads", err)
 	}
@@ -345,8 +355,8 @@ func (s *sqliteStore) UpdateThread(ctx context.Context, id string, mut func(*dom
 	ov := canon(t.Overrides)
 	t.UpdatedAt = nowMs()
 	_, err = tx.ExecContext(ctx,
-		"UPDATE threads SET title=?,parent_thread_id=?,fork_at_seq=?,profile=?,overrides=?,memory_mode=?,archived=?,updated_at=? WHERE id=?",
-		t.Title, t.ParentThreadID, t.ForkAtSeq, prof, ov, orDefault(t.MemoryMode, "inherit"), t.Archived, t.UpdatedAt, t.ID)
+		"UPDATE threads SET project_id=?,title=?,parent_thread_id=?,fork_at_seq=?,profile=?,overrides=?,memory_mode=?,archived=?,updated_at=? WHERE id=?",
+		t.ProjectID, t.Title, t.ParentThreadID, t.ForkAtSeq, prof, ov, orDefault(t.MemoryMode, "inherit"), t.Archived, t.UpdatedAt, t.ID)
 	if err != nil {
 		return errx.Wrap(errx.KindInternal, "update thread", err)
 	}
@@ -515,13 +525,53 @@ func extractIndexText(it domain.Item) string {
 func (s *sqliteStore) MarkSuperseded(ctx context.Context, threadID string, from, to int64, compactionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE items SET superseded_by=? WHERE thread_id=? AND seq>=? AND seq<=? AND superseded_by IS NULL AND id!=?",
-		compactionID, threadID, from, to, compactionID)
+	// Pinned items (payload.pinned=true) are never covered (Plan 05 §5.2),
+	// mirroring the memory backend.
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, payload FROM items WHERE thread_id=? AND seq>=? AND seq<=? AND superseded_by IS NULL AND id!=?`,
+		threadID, from, to, compactionID)
 	if err != nil {
 		return errx.Wrap(errx.KindInternal, "mark superseded", err)
 	}
+	var ids []string
+	for rows.Next() {
+		var id, payload string
+		if err := rows.Scan(&id, &payload); err != nil {
+			rows.Close()
+			return errx.Wrap(errx.KindInternal, "mark superseded", err)
+		}
+		var m map[string]any
+		_ = json.Unmarshal([]byte(payload), &m)
+		if pinned, _ := m["pinned"].(bool); pinned {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return errx.Wrap(errx.KindInternal, "mark superseded", err)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	q := "UPDATE items SET superseded_by=? WHERE id IN (" + placeholders(len(ids)) + ")"
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, compactionID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	if _, err := s.db.ExecContext(ctx, q, args...); err != nil {
+		return errx.Wrap(errx.KindInternal, "mark superseded", err)
+	}
 	return nil
+}
+
+// placeholders renders "(?,?,...)" value lists for IN clauses.
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
 func (s *sqliteStore) RevertCompaction(ctx context.Context, compactionID string) ([]ItemSeed, error) {
@@ -648,7 +698,7 @@ func (s *sqliteStore) AddUsage(ctx context.Context, row UsageRow) error {
 func (s *sqliteStore) UpsertBlob(ctx context.Context, sha256 string, size int64, mime string) error {
 	_, err := s.db.ExecContext(ctx,
 		"INSERT INTO blobs(sha256,size,mime,refcount,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(sha256) DO UPDATE SET size=excluded.size, mime=excluded.mime, updated_at=excluded.updated_at",
-		sha256, size, mime, nowMs(), nowMs())
+		sha256, size, mime, 0, nowMs(), nowMs())
 	return err
 }
 

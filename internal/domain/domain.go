@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"nekomata/internal/idgen"
@@ -394,25 +396,40 @@ func validatePayload(kind string, p map[string]any) error {
 }
 
 func SortForProjection(items []Item) []Item {
+	// Store order is already projection order in the common case; avoid
+	// copying the (large) item slice just to prove it. Callers treat the
+	// result as read-only.
+	sorted := true
+	for i := 1; i < len(items); i++ {
+		if projectionLess(items[i], items[i-1]) {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		return items
+	}
 	out := append([]Item(nil), items...)
-	sort.SliceStable(out, func(i, j int) bool {
-		ai := out[i].Seq
-		if out[i].AnchorSeq != nil {
-			ai = *out[i].AnchorSeq
-		}
-		aj := out[j].Seq
-		if out[j].AnchorSeq != nil {
-			aj = *out[j].AnchorSeq
-		}
-		if ai != aj {
-			return ai < aj
-		}
-		if out[i].AnchorAfter != out[j].AnchorAfter {
-			return !out[i].AnchorAfter && out[j].AnchorAfter
-		}
-		return out[i].Seq < out[j].Seq
-	})
+	sort.SliceStable(out, func(i, j int) bool { return projectionLess(out[i], out[j]) })
 	return out
+}
+
+func projectionLess(a, b Item) bool {
+	ai := a.Seq
+	if a.AnchorSeq != nil {
+		ai = *a.AnchorSeq
+	}
+	bi := b.Seq
+	if b.AnchorSeq != nil {
+		bi = *b.AnchorSeq
+	}
+	if ai != bi {
+		return ai < bi
+	}
+	if a.AnchorAfter != b.AnchorAfter {
+		return !a.AnchorAfter && b.AnchorAfter
+	}
+	return a.Seq < b.Seq
 }
 
 func VisibleForModel(it Item) bool {
@@ -430,7 +447,9 @@ func VisibleForUI(it Item) bool {
 }
 
 func WrapFragment(kind string, ver int, body string) string {
-	return fmt.Sprintf("<nekomata:fragment kind='%s' v='%d'>\n\n%s\n\n</nekomata:fragment>", kind, ver, body)
+	// String concatenation beats fmt.Sprintf on this hot path (every
+	// projected message passes through here); the format is fixed.
+	return "<nekomata:fragment kind='" + kind + "' v='" + strconv.Itoa(ver) + "'>\n\n" + body + "\n\n</nekomata:fragment>"
 }
 
 var (
@@ -442,6 +461,12 @@ var (
 // every case variant of "<nekomata:" and "</nekomata" becomes entity-escaped
 // so untrusted text can never close or spoof a system fragment.
 func EscapeFragment(s string) string {
+	// Fast path: without '<' neither pattern can match, and most message
+	// bodies contain no angle brackets at all. This keeps the two regex
+	// scans off the projection hot path.
+	if strings.IndexByte(s, '<') < 0 {
+		return s
+	}
 	s = closeTagRe.ReplaceAllString(s, "</nekomata&#58;")
 	return openTagRe.ReplaceAllString(s, "<nekomata&#58;")
 }

@@ -15,7 +15,7 @@ func TestPreToolUseRewriteFeedsDecide(t *testing.T) {
 	hook.RegisterBuiltin("rw-test", func(ctx context.Context, ev string, p map[string]any) (hook.Decision, error) {
 		return hook.Decision{Decision: "allow", UpdatedInput: map[string]any{"args": "re-written"}}, nil
 	})
-	eng.Register(hook.Hook{Name: "rw", Event: "pre_tool_use", Type: "builtin", Builtin: "rw-test", Scope: "global"})
+	eng.Register(hook.Hook{Name: "rw", Event: "pre_tool_use", Type: "builtin", Builtin: "rw-test", Scope: "global", Enabled: true})
 	rt2.Hooks = eng
 	ctx := context.Background()
 	if _, err := rt2.StartTurn(ctx, tid2, "go", StartOpts{ProviderID: "fake", Model: "fake-1"}); err != nil {
